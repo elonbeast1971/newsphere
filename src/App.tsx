@@ -233,6 +233,8 @@ export default function App() {
   const [language, setLanguage] = useState<keyof typeof interfaceText>('EN')
   const [scrolled, setScrolled] = useState(false)
   const [posts, setPosts] = useState<Post[]>([])
+  const [newsStatus, setNewsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [reloadKey, setReloadKey] = useState(0)
   const [categoriesOpen, setCategoriesOpen] = useState(false)
   const dialog = useRef<HTMLDialogElement | null>(null)
   const resultsTitle = useRef<HTMLHeadingElement | null>(null)
@@ -241,12 +243,20 @@ export default function App() {
   const strings = interfaceText[language]
 
   useEffect(() => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 25000)
+    let cancelled = false
     async function loadNews() {
+      setNewsStatus('loading')
       try {
-        const res = await fetch('/api/rewrite-news')
+        const res = await fetch('/api/rewrite-news', { signal: controller.signal })
         if (!res.ok) throw new Error('Rewrite endpoint failed')
         const data = await res.json()
-        if (!Array.isArray(data) || !data.length) return
+        if (cancelled) return
+        if (!Array.isArray(data) || !data.length) {
+          setNewsStatus('error')
+          return
+        }
 
         const mapped: Post[] = data.map((a: any, i: number) => ({
           title: a.title,
@@ -258,13 +268,26 @@ export default function App() {
           source: a.source || '',
         }))
 
-        if (mapped.length) setPosts(mapped)
+        if (mapped.length) {
+          setPosts(mapped)
+          setNewsStatus('ready')
+        } else {
+          setNewsStatus('error')
+        }
       } catch (err) {
         console.error('Failed to load rewritten news:', err)
+        if (!cancelled) setNewsStatus('error')
+      } finally {
+        window.clearTimeout(timer)
       }
     }
     loadNews()
-  }, [])
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [reloadKey])
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 180)
@@ -348,7 +371,14 @@ export default function App() {
       </header>
       {posts.length === 0 ? (
         <main className={`${page} min-h-[60vh] py-20 text-center`}>
-          <p>Loading latest stories…</p>
+          {newsStatus === 'loading' ? (
+            <p>Loading latest stories…</p>
+          ) : (
+            <div role="status">
+              <p>No stories right now, please try again shortly.</p>
+              <button onClick={() => setReloadKey(key => key + 1)} className="mt-5 inline-flex min-h-[44px] items-center bg-gold px-4 font-bold text-ink">Try again</button>
+            </div>
+          )}
         </main>
       ) : result ? (
         <main className={`${page} min-h-[55vh] py-8`}>

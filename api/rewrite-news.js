@@ -4,6 +4,60 @@ const FEEDS = [
 ];
 const NEWS_LIMIT = 4;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_ATTEMPTS = 2;
+const GROQ_ATTEMPT_TIMEOUT_MS = 12000;
+const GROQ_TOTAL_BUDGET_MS = 25000;
+const GROQ_MAX_RETRY_DELAY_MS = 3000;
+const CACHE_OK = "public, max-age=0, s-maxage=21600, stale-while-revalidate=300";
+const CACHE_NONE = "no-store";
+
+const NAMED_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ndash: "\u2013",
+  mdash: "\u2014",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  ldquo: "\u201c",
+  rdquo: "\u201d",
+  hellip: "\u2026",
+};
+
+function decodeEntities(value) {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => safeCodePoint(parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_, code) => safeCodePoint(parseInt(code, 10)))
+    .replace(/&([a-z]+);/gi, (match, name) => NAMED_ENTITIES[name.toLowerCase()] ?? match);
+}
+
+function safeCodePoint(code) {
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return " ";
+  }
+}
+
+// Turns possibly entity-encoded HTML into plain text. Never leaves tags behind.
+function cleanText(value) {
+  let text = typeof value === "string" ? value : "";
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = decodeEntities(text)
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<[^>]*>/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  return text
+    .replace(/<[^>]*>?/g, " ")
+    .replace(/[<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function decodeXml(value) {
   return value
@@ -178,7 +232,7 @@ function parseSummaries(content, articles) {
   }
 }
 
-async function requestSummaries(articles, apiKey, model) {
+async function requestSummaries(articles, apiKey, model, timeoutMs = GROQ_ATTEMPT_TIMEOUT_MS) {
   const response = await fetch(GROQ_URL, {
     method: "POST",
     headers: {
@@ -214,12 +268,20 @@ ${JSON.stringify(
         },
       ],
     }),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(Math.max(1, Math.round(timeoutMs))),
   });
 
-  const data = await response.json();
+  let data = null;
+  try {
+    data = await response.json();
+  } catch (error) {
+    if (response.ok) throw new Error("Groq returned a non-JSON response");
+  }
   if (!response.ok) {
-    throw new Error(data.error?.message || `Groq returned ${response.status}`);
+    const error = new Error(data?.error?.message || `Groq returned ${response.status}`);
+    error.status = response.status;
+    error.retryDelayMs = retryDelayFromHeaders(response.headers);
+    throw error;
   }
 
   const content = data.choices?.[0]?.message?.content;
@@ -236,22 +298,82 @@ function usableSummary(article, proposed) {
   return summary;
 }
 
+// Parses "7.66s", "2m59.56s", "1h2m3s", "120ms", plain seconds, or an HTTP date. Returns ms or null.
+function parseDelay(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const text = value.trim();
+  if (/^\d+(\.\d+)?$/.test(text)) return Number(text) * 1000;
+  if (/^\d+(\.\d+)?ms$/.test(text)) return Number(text.slice(0, -2));
+  const duration = text.match(/^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?$/i);
+  if (duration && (duration[1] || duration[2] || duration[3])) {
+    return (
+      (Number(duration[1] || 0) * 3600 + Number(duration[2] || 0) * 60 + Number(duration[3] || 0)) *
+      1000
+    );
+  }
+  const date = Date.parse(text);
+  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  return null;
+}
+
+function retryDelayFromHeaders(headers) {
+  for (const name of [
+    "retry-after",
+    "x-ratelimit-reset-tokens",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-reset",
+  ]) {
+    const ms = parseDelay(headers?.get?.(name));
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
 function fallbackSummary(article) {
-  return article.description.trim() || article.title;
+  const title = cleanText(article.title);
+  // Google News descriptions are HTML headline lists (often cut mid-word at 500 chars), so use the title.
+  if (/<|&#?\w+;/.test(article.description || "")) return title;
+  const description = cleanText(article.description);
+  if (!description) return title;
+  const normalizedDescription = normalize(description);
+  const normalizedTitle = normalize(title);
+  // Google News descriptions are just lists of linked headlines, usually starting with this one.
+  if (
+    normalizedTitle &&
+    (normalizedDescription === normalizedTitle || normalizedDescription.includes(normalizedTitle))
+  ) {
+    return title;
+  }
+  return description;
 }
 
 async function generateSummaries(articles, apiKey, model) {
   let summaries = [];
+  const deadline = Date.now() + GROQ_TOTAL_BUDGET_MS;
 
   if (apiKey && model) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < GROQ_ATTEMPTS; attempt += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining < 1000) break;
       try {
-        summaries = await requestSummaries(articles, apiKey, model);
+        summaries = await requestSummaries(
+          articles,
+          apiKey,
+          model,
+          Math.min(GROQ_ATTEMPT_TIMEOUT_MS, remaining),
+        );
         if (summaries.length) break;
         throw new Error("Groq returned no usable summaries");
       } catch (error) {
         console.error(`Groq summary attempt ${attempt + 1} failed:`, error);
-        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (attempt < GROQ_ATTEMPTS - 1) {
+          const suggested = error?.retryDelayMs;
+          const backoff =
+            typeof suggested === "number" ? suggested : 500 * 2 ** attempt + Math.random() * 250;
+          const delay = Math.min(GROQ_MAX_RETRY_DELAY_MS, Math.max(0, backoff));
+          if (deadline - Date.now() - delay < 1000) break;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
       }
     }
   } else {
@@ -263,13 +385,20 @@ async function generateSummaries(articles, apiKey, model) {
   const summaryByTitle = new Map(summaries.map((item) => [normalize(item.title), item.summary]));
   const usedSummaries = new Set();
 
-  return articles.map((article) => {
-    const candidate = summaryByTitle.get(normalize(article.title)) || "";
+  let groqSummariesUsed = 0;
+  const result = articles.map((article) => {
+    const candidate = cleanText(summaryByTitle.get(normalize(article.title)) || "");
     let summary = usableSummary(article, candidate);
-    if (!summary || usedSummaries.has(normalize(summary))) summary = fallbackSummary(article);
+    if (summary && !usedSummaries.has(normalize(summary))) {
+      groqSummariesUsed += 1;
+    } else {
+      summary = fallbackSummary(article);
+    }
+    summary = cleanText(summary) || cleanText(article.title);
     usedSummaries.add(normalize(summary));
     return { ...article, rewritten: summary, image: "" };
   });
+  return { articles: result, groqSummariesUsed };
 }
 
 export default async function handler(req, res) {
@@ -303,7 +432,11 @@ export default async function handler(req, res) {
         related: await findRelatedReporting(article),
       })),
     );
-    const summarized = await generateSummaries(articles, apiKey, model);
+    const { articles: summarized, groqSummariesUsed } = await generateSummaries(
+      articles,
+      apiKey,
+      model,
+    );
     const responseArticles = summarized.map(({ title, source, url, image, rewritten }) => ({
       title,
       source,
@@ -312,11 +445,13 @@ export default async function handler(req, res) {
       rewritten,
     }));
 
-    res.setHeader("Cache-Control", "public, max-age=0, s-maxage=21600, stale-while-revalidate=300");
+    // Don't cache empty results or results where Groq produced nothing and every story is a fallback.
+    const cacheable = responseArticles.length > 0 && groqSummariesUsed > 0;
+    res.setHeader("Cache-Control", cacheable ? CACHE_OK : CACHE_NONE);
     return res.status(200).json(responseArticles);
   } catch (error) {
     console.error("Failed to refresh original news summaries:", error);
-    res.setHeader("Cache-Control", "public, max-age=0, s-maxage=21600, stale-while-revalidate=300");
+    res.setHeader("Cache-Control", CACHE_NONE);
     return res.status(200).json([]);
   }
 }
