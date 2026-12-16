@@ -1,0 +1,10 @@
+{
+  "description": "An interactive recreation of a reference homepage, offering visitors a faithful, easy-to-use experience with its original layout and visual details.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

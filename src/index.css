@@ -1,0 +1,75 @@
+@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700&family=Rubik:wght@400;500;600;700&display=swap');
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'News Icons';
+  src: url('/newsphere/fa-solid-900.woff2') format('woff2');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'News Regular Icons';
+  src: url('/newsphere/fa-regular-400.woff2') format('woff2');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'News Brands';
+  src: url('/newsphere/fa-brands-400.woff2') format('woff2');
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: Roboto, Arial, sans-serif;
+  --font-heading: Rubik, Arial, sans-serif;
+  --color-paper: #f1f1f1;
+  --color-gold: #ffbf3f;
+  --color-ink: #1c1c1c;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-padding-top: 76px;
+  }
+
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@keyframes ticker {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.ticker-track {
+  animation: ticker 40s linear infinite;
+  width: max-content;
+}
+
+.ticker-track:hover {
+  animation-play-state: paused;
+}
