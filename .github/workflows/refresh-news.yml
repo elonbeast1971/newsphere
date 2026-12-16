@@ -1,0 +1,23 @@
+name: Refresh news
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refresh the six-hour news cache
+        env:
+          NEWS_SITE_URL: ${{ vars.NEWS_SITE_URL }}
+        run: |
+          if [ -z "$NEWS_SITE_URL" ]; then
+            echo "::error::Set the NEWS_SITE_URL repository variable to the deployed site URL."
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 2 "$NEWS_SITE_URL/api/rewrite-news" > /dev/null
