@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SITE_NAME, SITE_URL } from "../src/siteConfig.js";
 import { POLICIES } from "../src/policyContent.js";
+import { SHELL_HTML } from "./_shell.js";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -22,6 +23,10 @@ export function requestOrigin(req) {
 let shellCache = null;
 export async function loadShell(req) {
   if (shellCache) return shellCache;
+  if (SHELL_HTML && SHELL_HTML.includes('id="root"')) {
+    shellCache = SHELL_HTML;
+    return shellCache;
+  }
   for (const candidate of ["dist/index.html", "index.html"]) {
     try {
       const html = fs.readFileSync(path.join(process.cwd(), candidate), "utf8");
