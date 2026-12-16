@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { SITE_NAME, POLICY_PAGES } from './siteConfig.js'
+import { POLICIES } from './policyContent.js'
 
 const page = 'mx-auto w-[calc(100%-32px)] max-w-[1270px] @min-[800px]:w-[calc(100%-50px)]'
 
@@ -11,6 +13,42 @@ type Post = {
   url?: string
   description?: string
   source?: string
+  kind?: 'article' | 'brief'
+  body?: { whatHappened: string; whyItMatters: string } | null
+  sources?: { title: string; source: string; url: string }[]
+}
+
+const storyPath = (post: Post) => '/article/' + encodeURIComponent(post.slug)
+
+function navigate(href: string) {
+  window.history.pushState({}, '', href)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+  window.scrollTo(0, 0)
+}
+function onLinkClick(event: MouseEvent<HTMLAnchorElement>, href: string) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  navigate(href)
+}
+function SiteLink({ href, className = '', children, ...rest }: { href: string; className?: string; children: ReactNode; [key: string]: unknown }) {
+  return <a href={href} className={className} onClick={event => onLinkClick(event, href)} {...rest}>{children}</a>
+}
+
+function setMetaTag(selector: string, tag: 'meta' | 'link', attr: string, key: string, content: string) {
+  let el = document.head.querySelector(selector) as HTMLElement | null
+  if (!el) { el = document.createElement(tag); el.setAttribute(attr, key); document.head.appendChild(el) }
+  el.setAttribute(tag === 'link' ? 'href' : 'content', content)
+}
+function usePageMeta(title: string, description: string, path: string) {
+  useEffect(() => {
+    document.title = title
+    const canonical = window.location.origin + path
+    setMetaTag('meta[name="description"]', 'meta', 'name', 'description', description)
+    setMetaTag('link[rel="canonical"]', 'link', 'rel', 'canonical', canonical)
+    setMetaTag('meta[property="og:title"]', 'meta', 'property', 'og:title', title)
+    setMetaTag('meta[property="og:description"]', 'meta', 'property', 'og:description', description)
+    setMetaTag('meta[property="og:url"]', 'meta', 'property', 'og:url', canonical)
+  }, [title, description, path])
 }
 
 type OpenPost = (post: Post) => void
@@ -56,13 +94,14 @@ function Meta({ now, source }: { now: Date; source?: string }) {
 
 type PostProps = { post: Post; open: OpenPost; filter: Filter }
 function Headline({ post, open, className = '' }: Pick<PostProps, 'post' | 'open'> & { className?: string }) {
-  return <h3 className={`font-heading leading-[1.3] font-bold ${className}`}><button className="text-left hover:underline" onClick={() => open(post)}>{post.title}</button></h3>
+  const href = storyPath(post)
+  return <h3 className={`font-heading leading-[1.3] font-bold ${className}`}><a href={href} className="text-left hover:underline" onClick={event => { event.preventDefault(); open(post) }}>{post.title}</a></h3>
 }
 
 function Thumbnail({ post, open, filter, dark, compact, rank, height = 'h-[100px]' }: PostProps & { dark?: boolean; compact?: boolean; rank?: number; height?: string }) {
   return <article className={`flex min-w-0 ${rank ? 'items-center gap-[15px] bg-[#222] px-[10px]' : dark ? 'bg-[#272727]' : 'bg-white'}`}>
-    {rank ? <button type="button" onClick={() => open(post)} aria-label={`Open story ${rank}: ${post.title}`} className="grid h-[34px] w-[29px] shrink-0 place-items-center bg-gold text-[16px] font-bold text-ink">{rank}</button>
-      : <button type="button" onClick={() => open(post)} aria-label={`Open: ${post.title}`} className={`block w-1/4 shrink-0 self-stretch ${height}`}><Picture key={post.image} file={post.image} external className="h-full w-full" /></button>}
+    {rank ? <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open story ${rank}: ${post.title}`} className="grid h-[34px] w-[29px] shrink-0 place-items-center bg-gold text-[16px] font-bold text-ink">{rank}</a>
+      : <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`block w-1/4 shrink-0 self-stretch ${height}`}><Picture key={post.image} file={post.image} external className="h-full w-full" /></a>}
     <div className={`flex min-w-0 flex-1 flex-col justify-center py-[9px] ${rank ? 'min-h-[100px] pr-[8px]' : 'px-[15px]'}`}>
       <Categories post={post} filter={filter} dark={dark} compact={compact} />
       <Headline post={post} open={open} className="text-[14px]" />
@@ -71,9 +110,9 @@ function Thumbnail({ post, open, filter, dark, compact, rank, height = 'h-[100px
 }
 
 function Photo({ post, open, className }: Pick<PostProps, 'post' | 'open'> & { className: string }) {
-  return <button onClick={() => open(post)} aria-label={`Open: ${post.title}`} className={`relative block w-full overflow-hidden bg-[#3d3d3d] text-white ${className}`}>
+  return <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`relative block w-full overflow-hidden bg-[#3d3d3d] text-white ${className}`}>
     <Picture key={post.image} file={post.image} external className="h-full w-full" />
-  </button>
+  </a>
 }
 
 function FeatureCard({ post, open, filter, now, variant = 'grid' }: PostProps & { now: Date; variant?: 'hero' | 'grid' | 'carousel' | 'row' }) {
@@ -133,6 +172,30 @@ function SliderControls({ onStep, className = '' }: { onStep: (direction: number
   </div>
 }
 
+function BreakingTicker({ posts, open }: { posts: Post[]; open: OpenPost }) {
+  const tickerPosts = [0, 1, 2, 3, 4].filter(i => posts[i])
+  if (!posts.length) return null
+  return <>
+    <div className="bg-paper">
+      <div className={`${page} flex min-w-0`}>
+        <div className="min-h-[45px] shrink-0 bg-[#b50000] px-[14px] flex items-center text-[14px] font-bold text-white">EXCLUSIVE</div>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <div className="ticker-track flex items-center gap-x-[49px] py-0">
+            {[...tickerPosts, ...tickerPosts].map((index, i) => posts[index] && (
+              <a key={i} href={storyPath(posts[index])} className="flex min-h-[45px] shrink-0 items-center gap-[5px] text-[14px] font-bold hover:underline" onClick={event => { event.preventDefault(); open(posts[index]) }}>
+                <span className="relative grid size-[30px] shrink-0 place-items-center overflow-hidden rounded-full text-white">
+                  <Picture file={posts[index].image} external className="absolute inset-0 size-full brightness-[.66]" />
+                  <span className="relative text-[16px]">{(index % 5) + 1}</span>
+                </span>
+                {posts[index].title}
+              </a>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  </>
+}
 function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPost; filter: Filter; now: Date; popularLabel: string; posts: Post[] }) {
   const [hero, setHero] = useState(0)
   const [carousel, setCarousel] = useState(0)
@@ -142,24 +205,7 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
   const activeSlide = posts[slider] || posts[0]
 
   return <>
-    <div className="bg-paper">
-      <div className={`${page} flex min-w-0`}>
-        <div className="min-h-[45px] shrink-0 bg-[#b50000] px-[14px] flex items-center text-[14px] font-bold text-white">EXCLUSIVE</div>
-        <div className="min-w-0 flex-1 overflow-hidden">
-          <div className="ticker-track flex items-center gap-x-[49px] py-0">
-            {[...tickerPosts, ...tickerPosts].map((index, i) => posts[index] && (
-              <button key={i} className="flex min-h-[45px] shrink-0 items-center gap-[5px] text-[14px] font-bold hover:underline" onClick={() => open(posts[index])}>
-                <span className="relative grid size-[30px] shrink-0 place-items-center overflow-hidden rounded-full text-white">
-                  <Picture file={posts[index].image} external className="absolute inset-0 size-full brightness-[.66]" />
-                  <span className="relative text-[16px]">{(index % 5) + 1}</span>
-                </span>
-                {posts[index].title}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
+      <BreakingTicker posts={posts} open={open} />
     <section id="headlines" aria-label="Top stories" className="bg-[#121212] text-white">
       <div className={`${page} grid gap-5 pt-[30px] pb-[15px] @min-[740px]:grid-cols-2 @min-[1000px]:grid-cols-[324fr_496fr_410fr]`}>
         <div className="order-2 grid content-start gap-[12px] @min-[1000px]:order-1">
@@ -196,10 +242,10 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
           <section id="slider" className="group">
             <SectionTitle>Featured Slider</SectionTitle>
             {activeSlide && <div className="relative aspect-[1.675] min-h-[300px] overflow-hidden bg-ink text-white">
-              <button className="absolute inset-0 w-full" onClick={() => open(activeSlide)} aria-label={`Open: ${activeSlide.title}`}>
+              <a href={storyPath(activeSlide)} className="absolute inset-0 w-full" onClick={event => { event.preventDefault(); open(activeSlide) }} aria-label={`Open: ${activeSlide.title}`}>
                 <Picture key={activeSlide.image} file={activeSlide.image} external className="size-full" />
                 <span className="absolute inset-0 bg-linear-to-t from-black/85 via-transparent to-transparent" />
-              </button>
+              </a>
               <div className="pointer-events-none absolute inset-x-[25px] bottom-[25px] [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
                 <Categories post={activeSlide} filter={filter} />
                 <Headline post={activeSlide} open={open} className="mt-2 text-[23px] @min-[780px]:text-[32px]" /><Meta now={now} source={activeSlide.source} />
@@ -224,11 +270,104 @@ const interfaceText = {
   DE: { search: 'Suchen', popular: 'Beliebte Schlagwörter', home: 'Startseite' },
 }
 
+
+const splitParagraphs = (text: string) => text.split(/\n\s*\n/).map(t => t.trim()).filter(Boolean)
+
+function SourcesList({ sources }: { sources: { title: string; source: string; url: string }[] }) {
+  if (!sources.length) return null
+  return <section className="mt-8 border-t-2 border-black/10 pt-5">
+    <h2 className="mb-3 border-b-[2px] border-gold pb-[4px] font-heading text-[20px] font-bold uppercase tracking-[.025em]">Sources</h2>
+    <ul className="grid gap-2 pl-5 [list-style:disc]">
+      {sources.map(item => <li key={item.url} className="leading-6">
+        <a href={item.url} target="_blank" rel="nofollow noopener noreferrer" className="underline decoration-gold decoration-2 underline-offset-2 hover:text-[#8a6400]">{item.title}</a>
+        {item.source && <span className="text-[13px] text-[#6a6a6a]"> ({item.source})</span>}
+      </li>)}
+    </ul>
+  </section>
+}
+
+function PageLayout({ sidebar, children, posts, open, filter }: { sidebar?: boolean; children: ReactNode; posts: Post[]; open: OpenPost; filter: Filter }) {
+  return <main className={`${page} pt-[40px] pb-[50px]`}>
+    <div className={sidebar ? 'grid items-start gap-5 @min-[940px]:grid-cols-[879fr_371fr]' : ''}>
+      <div className="min-w-0 bg-white px-[20px] py-[26px] @min-[650px]:px-[36px] @min-[650px]:py-[34px]">{children}</div>
+      {sidebar && <aside className="grid min-w-0 gap-[30px] @min-[940px]:sticky @min-[940px]:top-[90px]">
+        {posts.length > 0 && <NewsTabs open={open} filter={filter} posts={posts} />}
+        <section className="bg-white p-[15px]">
+          <SectionTitle>Newsphere</SectionTitle>
+          <ul className="grid gap-1 text-[14px]">
+            {POLICY_PAGES.map(item => <li key={item.path}><SiteLink href={item.path} className="inline-flex min-h-[36px] items-center hover:underline">{item.label}</SiteLink></li>)}
+          </ul>
+        </section>
+      </aside>}
+    </div>
+  </main>
+}
+
+function PageHeading({ children }: { children: ReactNode }) {
+  return <h1 className="mb-4 border-b-2 border-black/10 pb-3 font-heading text-[28px] leading-tight font-bold @min-[650px]:text-[34px]">{children}</h1>
+}
+
+function ArticlePage({ slug, posts, status, open, filter, now }: { slug: string; posts: Post[]; status: string; open: OpenPost; filter: Filter; now: Date }) {
+  const post = posts.find(item => item.slug === slug)
+  const isArticle = Boolean(post && post.kind === 'article' && post.body)
+  usePageMeta(post ? `${post.title} | ${SITE_NAME}` : `Story | ${SITE_NAME}`, post?.description || 'News story on Newsphere', '/article/' + encodeURIComponent(slug))
+  if (!post) {
+    return <PageLayout posts={posts} open={open} filter={filter}>
+      {status === 'loading' ? <p className="py-16 text-center">Loading latest stories…</p> : <div className="py-12 text-center">
+        <PageHeading>Story not found</PageHeading>
+        <p className="mb-5">This story may have moved out of the latest headlines.</p>
+        <SiteLink href="/" className="inline-flex min-h-[44px] items-center bg-gold px-4 font-bold text-ink">Back to homepage</SiteLink>
+      </div>}
+    </PageLayout>
+  }
+  const sources = post.sources && post.sources.length ? post.sources : post.url ? [{ title: post.title, source: post.source || '', url: post.url }] : []
+  return <PageLayout sidebar posts={posts} open={open} filter={filter}>
+    <article>
+      <SiteLink href="/" className="mb-4 inline-flex min-h-[36px] items-center font-bold hover:underline"><Icon name="left" className="mr-2 text-[12px]" />Back to homepage</SiteLink>
+      <Categories post={post} filter={filter} />
+      {isArticle ? null : <p className="mb-3 inline-block bg-gold px-2 py-[2px] font-heading text-[12px] font-bold uppercase tracking-[.05em] text-ink">Brief</p>}
+      <PageHeading>{post.title}</PageHeading>
+      <Meta now={now} source={post.source} />
+      {isArticle && post.body ? <>
+        <p className="my-6 border-l-4 border-gold pl-4 text-[18px] leading-7 font-medium">{post.description}</p>
+        <section className="mt-6">
+          <h2 className="mb-3 font-heading text-[22px] font-bold">What happened</h2>
+          {splitParagraphs(post.body.whatHappened).map((para, i) => <p key={i} className="mb-4 leading-7 text-[#333]">{para}</p>)}
+        </section>
+        <section className="mt-6">
+          <h2 className="mb-3 font-heading text-[22px] font-bold">Why it matters</h2>
+          {splitParagraphs(post.body.whyItMatters).map((para, i) => <p key={i} className="mb-4 leading-7 text-[#333]">{para}</p>)}
+        </section>
+        <p className="mt-6 text-[13px] text-[#6a6a6a]">AI-assisted write-up based on the reporting linked below. Read how we work in our <SiteLink href="/editorial-policy" className="underline">Editorial Policy</SiteLink>.</p>
+      </> : <div className="my-6">
+        <p className="mb-4 leading-7 text-[#333]">{post.description}</p>
+      </div>}
+      <SourcesList sources={sources} />
+    </article>
+  </PageLayout>
+}
+
+function PolicyPage({ path, posts, open, filter }: { path: string; posts: Post[]; open: OpenPost; filter: Filter }) {
+  const policy = POLICIES[path as keyof typeof POLICIES]
+  usePageMeta(`${policy?.title || 'Page not found'} | ${SITE_NAME}`, policy?.description || '', path)
+  if (!policy) return <PageLayout posts={posts} open={open} filter={filter}><PageHeading>Page not found</PageHeading><SiteLink href="/" className="font-bold underline">Back to homepage</SiteLink></PageLayout>
+  return <PageLayout sidebar posts={posts} open={open} filter={filter}>
+    <SiteLink href="/" className="mb-4 inline-flex min-h-[36px] items-center font-bold hover:underline"><Icon name="left" className="mr-2 text-[12px]" />Back to homepage</SiteLink>
+    <PageHeading>{policy.title}</PageHeading>
+    {policy.sections.map(section => <section key={section.heading} className="mb-6">
+      <h2 className="mb-2 font-heading text-[20px] font-bold">{section.heading}</h2>
+      {section.paragraphs.map((para, i) => <p key={i} className="mb-3 leading-7 text-[#333]">{para}</p>)}
+    </section>)}
+    <nav aria-label="Site policies" className="mt-8 flex flex-wrap gap-x-4 gap-y-2 border-t-2 border-black/10 pt-4 text-[14px]">
+      {POLICY_PAGES.filter(item => item.path !== path).map(item => <SiteLink key={item.path} href={item.path} className="hover:underline">{item.label}</SiteLink>)}
+    </nav>
+  </PageLayout>
+}
+
 export default function App() {
   const [search, setSearch] = useState(false)
   const [query, setQuery] = useState('')
   const [result, setResult] = useState<{ title: string; items: Post[] } | null>(null)
-  const [article, setArticle] = useState<Post | null>(null)
   const [languageMenu, setLanguageMenu] = useState(false)
   const [language, setLanguage] = useState<keyof typeof interfaceText>('EN')
   const [scrolled, setScrolled] = useState(false)
@@ -236,7 +375,7 @@ export default function App() {
   const [newsStatus, setNewsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [reloadKey, setReloadKey] = useState(0)
   const [categoriesOpen, setCategoriesOpen] = useState(false)
-  const dialog = useRef<HTMLDialogElement | null>(null)
+  const [path, setPath] = useState(() => window.location.pathname.replace(/\/+$/, '') || '/')
   const resultsTitle = useRef<HTMLHeadingElement | null>(null)
   const nav = useRef<HTMLElement | null>(null)
   const now = new Date()
@@ -260,12 +399,15 @@ export default function App() {
 
         const mapped: Post[] = data.map((a: any, i: number) => ({
           title: a.title,
-          slug: a.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + i,
+          slug: typeof a.slug === 'string' && a.slug ? a.slug : a.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + i,
           tags: a.source ? [a.source] : ['News'],
           image: a.image || `https://picsum.photos/seed/${encodeURIComponent(a.title || i)}/800/450`,
           url: a.url,
           description: a.rewritten || '',
           source: a.source || '',
+          kind: a.kind === 'article' && a.body ? 'article' : 'brief',
+          body: a.body && typeof a.body.whatHappened === 'string' && typeof a.body.whyItMatters === 'string' ? a.body : null,
+          sources: Array.isArray(a.sources) ? a.sources.filter((x: any) => x && typeof x.url === 'string') : [],
         }))
 
         if (mapped.length) {
@@ -290,15 +432,16 @@ export default function App() {
   }, [reloadKey])
 
   useEffect(() => {
+    const onPop = () => { setPath(window.location.pathname.replace(/\/+$/, '') || '/'); setResult(null) }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 180)
     handleScroll()
     window.addEventListener('scroll', handleScroll, { passive: true })
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
-  useEffect(() => {
-    if (article && !dialog.current?.open) dialog.current?.showModal()
-    else if (!article && dialog.current?.open) dialog.current.close()
-  }, [article])
   useEffect(() => { if (result) resultsTitle.current?.focus() }, [result])
   useEffect(() => {
     const closeOutside = (event: PointerEvent) => { if (event.target instanceof Node && !nav.current?.contains(event.target)) { setSearch(false); setCategoriesOpen(false) } }
@@ -308,18 +451,20 @@ export default function App() {
     return () => { document.removeEventListener('pointerdown', closeOutside); document.removeEventListener('keydown', closeOnEscape) }
   }, [])
   const filter: Filter = tag => {
+    if (path !== '/') { navigate('/'); setPath('/') }
     setResult({ title: tag, items: posts.filter(post => post.tags.some(x => x.toLowerCase().includes(tag.toLowerCase())) || post.title.toLowerCase().includes(tag.toLowerCase())) })
     setCategoriesOpen(false)
   }
-  const open: OpenPost = post => { setArticle(post) }
+  const open: OpenPost = post => { navigate(storyPath(post)); setPath(storyPath(post)); setResult(null) }
   const onSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const term = query.trim()
     if (!term) return
     setSearch(false)
+    if (path !== '/') { navigate('/'); setPath('/') }
     setResult({ title: `Search results for “${term}”`, items: posts.filter(post => `${post.title} ${post.tags.join(' ')} ${post.description || ''}`.toLowerCase().includes(term.toLowerCase())) })
   }
-  const goHome = () => { setResult(null); setCategoriesOpen(false); window.scrollTo(0, 0) }
+  const goHome = () => { if (path !== '/') { navigate('/'); setPath('/') } setResult(null); setCategoriesOpen(false); window.scrollTo(0, 0) }
 
   return <div className="min-h-screen bg-paper">
     <div id="top" className="@container mx-auto min-h-screen">
@@ -362,6 +507,10 @@ export default function App() {
             )}
           </div>
 
+          <div className="hidden items-stretch @min-[900px]:flex">
+            {POLICY_PAGES.slice(0, 3).map(item => <SiteLink key={item.path} href={item.path} className={`flex items-center px-3 font-heading text-[14px] font-bold uppercase hover:text-gold ${path === item.path ? 'text-gold' : ''}`}>{item.label}</SiteLink>)}
+          </div>
+
           <button aria-label={strings.search} aria-expanded={search} onClick={() => setSearch(!search)} className="ml-auto grid min-h-[50px] w-[32px] place-items-center hover:text-gold"><Icon name="search" /></button>
           {search && <form onSubmit={onSearch} className="absolute top-full right-0 z-30 flex w-[min(320px,100%)] border-t-2 border-gold bg-ink p-2 shadow-xl">
             <input autoFocus value={query} onChange={event => setQuery(event.target.value)} type="search" required aria-label={strings.search} placeholder={`${strings.search}…`} className="min-w-0 flex-1 bg-white px-3 text-ink" />
@@ -369,7 +518,12 @@ export default function App() {
           </form>}
         </nav>
       </header>
-      {posts.length === 0 ? (
+      {path !== '/' && <BreakingTicker posts={posts} open={open} />}
+      {path.startsWith('/article/') ? (
+        <ArticlePage slug={decodeURIComponent(path.slice('/article/'.length))} posts={posts} status={newsStatus} open={open} filter={filter} now={now} />
+      ) : path !== '/' ? (
+        <PolicyPage path={path} posts={posts} open={open} filter={filter} />
+      ) : posts.length === 0 ? (
         <main className={`${page} min-h-[60vh] py-20 text-center`}>
           {newsStatus === 'loading' ? (
             <p>Loading latest stories…</p>
@@ -397,6 +551,9 @@ export default function App() {
           <SocialLinks />
           <p className="text-[14px]">©️ {now.getFullYear()} Newsphere</p>
         </div>
+        <nav aria-label="Site information" className={`${page} mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t border-white/15 pt-4 text-[14px]`}>
+          {POLICY_PAGES.map(item => <SiteLink key={item.path} href={item.path} className="hover:text-gold hover:underline">{item.label}</SiteLink>)}
+        </nav>
       </footer>
     </div>
     <div className="fixed bottom-[26px] left-[24px] z-40 text-[#333]">
@@ -408,20 +565,5 @@ export default function App() {
       </button>
     </div>
     {scrolled && <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Back to top" className="fixed right-[20px] bottom-[40px] z-30 grid size-[49px] place-items-center bg-gold text-[22px] text-ink"><Icon name="up" /></button>}
-    <dialog ref={dialog} onClose={() => setArticle(null)} aria-labelledby="article-title" onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }} className="fixed inset-0 m-auto max-h-[90dvh] w-[min(720px,calc(100%-32px))] overflow-y-auto bg-white p-0 text-ink shadow-xl backdrop:bg-black/70">
-      {article && <article className="relative">
-        <button aria-label="Close article" onClick={() => dialog.current?.close()} className="absolute top-3 right-3 z-10 grid size-11 place-items-center bg-white text-[20px] shadow-sm"><Icon name="close" /></button>
-        {article.image && <Picture key={article.image} file={article.image} external className="aspect-video w-full" />}
-        <div className="p-6">
-          <Categories post={article} filter={tag => { dialog.current?.close(); filter(tag) }} />
-          <h2 id="article-title" className="font-heading text-[26px] leading-tight font-bold">{article.title}</h2>
-          <Meta now={now} source={article.source} />
-          <p className="my-5">{article.description || ''}</p>
-          {article.url && (
-            <a href={article.url} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center bg-gold px-4 font-bold">Read full story <Icon name="right" className="ml-2 text-[12px]" /></a>
-          )}
-        </div>
-      </article>}
-    </dialog>
   </div>
 }

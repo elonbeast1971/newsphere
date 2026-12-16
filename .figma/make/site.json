@@ -1,10 +1,11 @@
 {
-  "description": "An interactive recreation of a reference homepage, offering visitors a faithful, easy-to-use experience with its original layout and visual details.",
+  "description": "Newsphere publishes original, AI-assisted news summaries and explainers, each linked to the original reporting.",
   "robots": {
-    "index": false
+    "index": true
   },
   "accessibility": {
     "addBypassLinks": false,
     "ignoreReducedMotion": false
-  }
+  },
+  "title": "Newsphere"
 }
