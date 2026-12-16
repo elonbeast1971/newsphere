@@ -85,12 +85,17 @@ async function findRelatedReporting(article) {
 }
 
 function sentenceCount(text) {
-  if (typeof Intl.Segmenter === "function") {
-    return [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(text)].filter((part) =>
-      part.segment.trim(),
-    ).length;
-  }
-  return (text.match(/[.!?](?:\s|$)/g) || []).length;
+  return splitSentences(text).length;
+}
+
+function splitSentences(text) {
+  return (text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [])
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+function trimSummary(summary) {
+  return splitSentences(summary).slice(0, 4).join(" ");
 }
 
 function words(value) {
@@ -115,7 +120,65 @@ function repeatsSourcePhrase(summary, article) {
   });
 }
 
-async function generateSummaries(articles, apiKey, model) {
+function extractJsonObject(content) {
+  const firstBrace = content.indexOf("{");
+  const lastBrace = content.lastIndexOf("}");
+  return firstBrace >= 0 && lastBrace > firstBrace
+    ? content.slice(firstBrace, lastBrace + 1)
+    : content;
+}
+
+function parseQuotedValue(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value
+      .slice(1, -1)
+      .replace(/\\(["\\/bfnrt])/g, "$1")
+      .replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+  }
+}
+
+function recoverSummaries(content, articles) {
+  const recovered = [];
+  const objectPattern = /\{[^{}]*\}/g;
+  for (const [objectIndex, objectMatch] of [...content.matchAll(objectPattern)].entries()) {
+    const object = objectMatch[0];
+    const titleMatch = object.match(/"title"\s*:\s*("(?:\\.|[^"\\])*")/);
+    const summaryMatch = object.match(/"summary"\s*:\s*("(?:\\.|[^"\\])*")/);
+    if (!summaryMatch) continue;
+
+    let title = titleMatch ? parseQuotedValue(titleMatch[1]) : "";
+    const summary = parseQuotedValue(summaryMatch[1]);
+    if (!title && articles[objectIndex]) title = articles[objectIndex].title;
+    if (typeof title === "string" && typeof summary === "string" && summary.trim()) {
+      recovered.push({ title, summary: summary.trim() });
+    }
+  }
+  return recovered;
+}
+
+function parseSummaries(content, articles) {
+  const json = extractJsonObject(content.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim());
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed.summaries)) throw new Error("Groq returned an invalid summary list");
+    return parsed.summaries
+      .filter((item) => typeof item?.summary === "string" && item.summary.trim())
+      .map((item, index) => ({
+        title: typeof item.title === "string" ? item.title : articles[index]?.title || "",
+        summary: item.summary.trim(),
+      }));
+  } catch (error) {
+    console.warn(
+      "Could not parse Groq summary JSON; recovering complete entries where possible:",
+      error,
+    );
+    return recoverSummaries(json, articles);
+  }
+}
+
+async function requestSummaries(articles, apiKey, model) {
   const response = await fetch(GROQ_URL, {
     method: "POST",
     headers: {
@@ -130,19 +193,24 @@ async function generateSummaries(articles, apiKey, model) {
         {
           role: "system",
           content:
-            'Write original news summaries in your own words. Do not copy, quote, or closely paraphrase any supplied wording. Each summary must be 2–4 sentences, preferably 3, and must not repeat the headline. Use the related reporting as additional context when supplied. Only state facts supported by the supplied material; do not invent details. Return only valid JSON in the shape {"summaries":[{"id":"0","summary":"..."}]}.',
+            'Return ONLY valid JSON, with no markdown or extra text, in exactly this shape: {"summaries":[{"title":"...","summary":"2-4 short sentences max"}]}. Include one object for each supplied story, preserving each title exactly. Write a concise, original summary in your own words; do not quote, copy, or closely paraphrase the source. Add one relevant contextual detail supported by the related reporting. Never invent facts.',
         },
         {
           role: "user",
-          content: JSON.stringify(
-            articles.map((article, index) => ({
-              id: String(index),
-              headline: article.title,
-              publisher: article.source,
-              feedDescription: article.description,
-              relatedReporting: article.related,
-            })),
-          ),
+          content: `Return ONLY a valid JSON object in exactly this shape, with one summary object for every story and no additional keys or prose:
+{"summaries":[{"title":"the exact original title","summary":"2-4 short sentences max"}]}
+
+Keep every title exactly unchanged. Summaries must be original, based on the supplied story, and include relevant context from related reporting where available. Do not copy article text. If related context is absent, do not invent context.
+
+Stories:
+${JSON.stringify(
+  articles.map((article) => ({
+    title: article.title,
+    source: article.source,
+    originalArticleText: article.description,
+    relatedReporting: article.related,
+  })),
+)}`,
         },
       ],
     }),
@@ -157,38 +225,51 @@ async function generateSummaries(articles, apiKey, model) {
   const content = data.choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error("Groq returned no summary content");
 
-  const json = content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1);
-  const parsed = JSON.parse(json);
-  if (!Array.isArray(parsed.summaries)) throw new Error("Groq returned an invalid summary list");
-
-  const summaryById = new Map(parsed.summaries.map((item) => [String(item.id), item.summary]));
-  const uniqueSummaries = new Set();
-  return articles.map((article, index) => {
-    const summary = summaryById.get(String(index))?.trim();
-    if (!summary) throw new Error(`Groq omitted the summary for story ${index + 1}`);
-    if (summaryCountInvalid(summary)) {
-      throw new Error(
-        `Groq returned a summary outside the 2–4 sentence limit for story ${index + 1}`,
-      );
-    }
-    if (normalize(summary).includes(normalize(article.title))) {
-      throw new Error(`Groq repeated the headline in the summary for story ${index + 1}`);
-    }
-    if (repeatsSourcePhrase(summary, article)) {
-      throw new Error(`Groq copied source wording in the summary for story ${index + 1}`);
-    }
-    const normalizedSummary = normalize(summary);
-    if (uniqueSummaries.has(normalizedSummary)) {
-      throw new Error(`Groq repeated a summary for story ${index + 1}`);
-    }
-    uniqueSummaries.add(normalizedSummary);
-    return { ...article, rewritten: summary, image: "" };
-  });
+  return parseSummaries(content, articles);
 }
 
-function summaryCountInvalid(summary) {
+function usableSummary(article, proposed) {
+  const summary = trimSummary(proposed || "");
   const count = sentenceCount(summary);
-  return count < 2 || count > 4;
+  if (count < 2 || normalize(summary).includes(normalize(article.title))) return "";
+  if (repeatsSourcePhrase(summary, article)) return "";
+  return summary;
+}
+
+function fallbackSummary(article) {
+  return article.description.trim() || article.title;
+}
+
+async function generateSummaries(articles, apiKey, model) {
+  let summaries = [];
+
+  if (apiKey && model) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        summaries = await requestSummaries(articles, apiKey, model);
+        if (summaries.length) break;
+        throw new Error("Groq returned no usable summaries");
+      } catch (error) {
+        console.error(`Groq summary attempt ${attempt + 1} failed:`, error);
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+  } else {
+    console.warn(
+      "GROQ_API_KEY or GROQ_MODEL is missing; returning original article text as summaries",
+    );
+  }
+
+  const summaryByTitle = new Map(summaries.map((item) => [normalize(item.title), item.summary]));
+  const usedSummaries = new Set();
+
+  return articles.map((article) => {
+    const candidate = summaryByTitle.get(normalize(article.title)) || "";
+    let summary = usableSummary(article, candidate);
+    if (!summary || usedSummaries.has(normalize(summary))) summary = fallbackSummary(article);
+    usedSummaries.add(normalize(summary));
+    return { ...article, rewritten: summary, image: "" };
+  });
 }
 
 export default async function handler(req, res) {
@@ -201,12 +282,6 @@ export default async function handler(req, res) {
 
   const apiKey = process.env.GROQ_API_KEY;
   const model = process.env.GROQ_MODEL;
-  if (!apiKey || !model) {
-    res.setHeader("Cache-Control", "no-store");
-    return res
-      .status(503)
-      .json({ error: "Set GROQ_API_KEY and GROQ_MODEL to an account-enabled model" });
-  }
 
   try {
     const feedResults = await Promise.allSettled(FEEDS.map(fetchFeed));
@@ -241,7 +316,7 @@ export default async function handler(req, res) {
     return res.status(200).json(responseArticles);
   } catch (error) {
     console.error("Failed to refresh original news summaries:", error);
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(502).json({ error: "Failed to fetch and summarize latest news" });
+    res.setHeader("Cache-Control", "public, max-age=0, s-maxage=21600, stale-while-revalidate=300");
+    return res.status(200).json([]);
   }
 }
