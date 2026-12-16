@@ -144,3 +144,8 @@
 *.stl                filter=lfs diff=lfs merge=lfs -text
 *.nc                 filter=lfs diff=lfs merge=lfs -text
 *.mat                filter=lfs diff=lfs merge=lfs -text
+
+# Keep the icon font files as real binaries so hosts that do not fetch Git LFS objects serve the actual fonts.
+public/newsphere/fa-solid-900.woff2 -filter -diff -merge -text
+public/newsphere/fa-regular-400.woff2 -filter -diff -merge -text
+public/newsphere/fa-brands-400.woff2 -filter -diff -merge -text
