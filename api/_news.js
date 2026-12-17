@@ -35,15 +35,17 @@ const PER_CATEGORY = 4;
 const FEED_TIMEOUT_MS = 5000;
 const RELATED_TIMEOUT_MS = 4000;
 const RELATED_CONCURRENCY = 8;
-// Stories are written in small batches so one slow or rate-limited Groq call only turns its own
-// batch into briefs; batches run a few at a time, top stories first.
-const GROQ_BATCH_SIZE = 4;
-const GROQ_CONCURRENCY = 3;
+// Groq's on-demand tier allows about 8,000 tokens per minute, so a refresh makes two sequential calls:
+// full explainers for the top stories, then short original summaries for the rest. If a call is
+// rate-limited or fails, only its own stories fall back to briefs.
+const GROQ_FULL_STORIES = 4;
+const GROQ_SUMMARY_BATCH = 20;
+const GROQ_SUMMARY_MAX_TOKENS = 2200;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_ATTEMPTS = 2;
 const GROQ_ATTEMPT_TIMEOUT_MS = 30000;
 const GROQ_TOTAL_BUDGET_MS = 42000;
-const GROQ_MAX_RETRY_DELAY_MS = 3000;
+const GROQ_MAX_RETRY_DELAY_MS = 8000;
 // Long bodies for a 4-story batch are roughly 2,000-2,600 output tokens; cap output to bound TPM use.
 const GROQ_MAX_TOKENS = 3800;
 // Long stale-while-revalidate: after the 6h window the CDN keeps serving the cached copy instantly
@@ -547,13 +549,13 @@ function wordCount(text) {
   return (String(text || "").match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
 }
 
-function promptStories(articles) {
+function promptStories(articles, mode = "full") {
   return JSON.stringify(
     articles.map((article) => ({
       title: article.title,
       source: article.source,
-      originalArticleText: cleanText(article.description).slice(0, 400),
-      relatedReporting: (article.related || []).map((item) => ({
+      originalArticleText: cleanText(article.description).slice(0, mode === "full" ? 400 : 260),
+      relatedReporting: (mode === "full" ? article.related || [] : (article.related || []).slice(0, 1)).map((item) => ({
         title: item.title,
         source: item.source,
         description: cleanText(item.description).slice(0, 250),
@@ -562,7 +564,11 @@ function promptStories(articles) {
   );
 }
 
-async function requestStories(articles, apiKey, model, timeoutMs) {
+const SUMMARY_SHAPE = 'Return ONLY valid JSON, with no markdown, in exactly this shape: {"stories":[{"title":"exact original title","summary":"2-3 sentences"}]}. Include one object per supplied story and keep each title exactly unchanged. "summary" is 2-3 original sentences for homepage cards and article pages.';
+
+const FULL_SHAPE = 'You are a careful news editor. Return ONLY valid JSON, with no markdown, in exactly this shape: {"stories":[{"title":"exact original title","summary":"2-4 sentences","whatHappened":"paragraphs separated by \\n\\n","whyItMatters":"paragraphs separated by \\n\\n"}]}. Include one object per supplied story and keep each title exactly unchanged. "summary" is 2-4 sentences for homepage cards. "whatHappened" and "whyItMatters" together form an original explainer of about 200-350 words: "whatHappened" reports the known facts in your own words; "whyItMatters" gives analysis with a clear editorial angle, explaining context, stakes, and what to watch next, framed as analysis rather than new facts.';
+
+async function requestStories(articles, apiKey, model, timeoutMs, mode = "full") {
   const response = await fetch(GROQ_URL, {
     method: "POST",
     headers: {
@@ -572,21 +578,21 @@ async function requestStories(articles, apiKey, model, timeoutMs) {
     body: JSON.stringify({
       model,
       temperature: 0.3,
-      max_tokens: GROQ_MAX_TOKENS,
+      max_tokens: mode === "full" ? GROQ_MAX_TOKENS : GROQ_SUMMARY_MAX_TOKENS,
       response_format: { type: "json_object" },
       messages: [
         {
           role: "system",
           content:
-            'You are a careful news editor. Return ONLY valid JSON, with no markdown, in exactly this shape: {"stories":[{"title":"exact original title","summary":"2-4 sentences","whatHappened":"paragraphs separated by \\n\\n","whyItMatters":"paragraphs separated by \\n\\n"}]}. Include one object per supplied story and keep each title exactly unchanged. "summary" is 2-4 sentences for homepage cards. "whatHappened" and "whyItMatters" together form an original explainer of about 200-350 words: "whatHappened" reports the known facts in your own words; "whyItMatters" gives analysis with a clear editorial angle, explaining context, stakes, and what to watch next, framed as analysis rather than new facts. Stay strictly grounded in the supplied material of that same story (its title, originalArticleText and relatedReporting): never invent facts, figures, quotes, names, dates, places, or events, never use your own background knowledge for specifics, never move details between stories, and do not speculate about specifics that are not supplied. Names and titles: use the names and job titles of people exactly as they appear in the supplied text; never add, guess, or complete a first name, middle name, title, party, age, or nationality that is not written there. If a person appears only by surname (for example "Lutnick"), refer to them only by that surname, plus a role only when the supplied text states it. If you are unsure whether a detail is supplied, leave it out. If the supplied material is thin, keep the explainer general and clearly analytical instead of adding specific details. Write in your own words; do not copy, quote, or closely paraphrase the supplied wording, and do not repeat the headline as a sentence.',
+            (mode === "full" ? FULL_SHAPE : SUMMARY_SHAPE) + ' Stay strictly grounded in the supplied material of that same story (its title, originalArticleText and relatedReporting): never invent facts, figures, quotes, names, dates, places, or events, never use your own background knowledge for specifics, never move details between stories, and do not speculate about specifics that are not supplied. Names and titles: use the names and job titles of people exactly as they appear in the supplied text; never add, guess, or complete a first name, middle name, title, party, age, or nationality that is not written there. If a person appears only by surname (for example "Lutnick"), refer to them only by that surname, plus a role only when the supplied text states it. If you are unsure whether a detail is supplied, leave it out. If the supplied material is thin, keep the explainer general and clearly analytical instead of adding specific details. Write in your own words; do not copy, quote, or closely paraphrase the supplied wording, and do not repeat the headline as a sentence.',
         },
         {
           role: "user",
           content: `Return ONLY a valid JSON object with one entry for every story:
-{"stories":[{"title":"the exact original title","summary":"2-4 sentences","whatHappened":"...","whyItMatters":"..."}]}
+${mode === "full" ? '{"stories":[{"title":"the exact original title","summary":"2-4 sentences","whatHappened":"...","whyItMatters":"..."}]}' : '{"stories":[{"title":"the exact original title","summary":"2-3 sentences"}]}'}
 
 Stories:
-${promptStories(articles)}`,
+${promptStories(articles, mode)}`,
         },
       ],
     }),
@@ -703,13 +709,13 @@ function matchItems(batch, items) {
   return batch.map((article, index) => byTitle.get(normalize(article.title)) || (byIndex ? byIndex[index] : null));
 }
 
-async function requestBatch(batch, apiKey, model, deadline) {
+async function requestBatch(batch, apiKey, model, deadline, mode = "full") {
   let items = [];
   for (let attempt = 0; attempt < GROQ_ATTEMPTS; attempt += 1) {
     const remaining = deadline - Date.now();
     if (remaining < 1000) break;
     try {
-      items = await requestStories(batch, apiKey, model, Math.min(GROQ_ATTEMPT_TIMEOUT_MS, remaining));
+      items = await requestStories(batch, apiKey, model, Math.min(GROQ_ATTEMPT_TIMEOUT_MS, remaining), mode);
       if (!items.length) throw new Error("Groq returned no usable stories");
       const matched = matchItems(batch, items);
       const flagged = matched.filter((item, index) => item && textProblems(item, batch[index])).length;
@@ -734,20 +740,18 @@ async function generateStories(articles, apiKey, model) {
   const itemFor = new Map();
 
   if (apiKey && model) {
-    const batches = [];
-    for (let i = 0; i < articles.length; i += GROQ_BATCH_SIZE) batches.push(articles.slice(i, i + GROQ_BATCH_SIZE));
-    let next = 0;
-    const worker = async () => {
-      while (next < batches.length) {
-        const batch = batches[next];
-        next += 1;
-        const matched = await requestBatch(batch, apiKey, model, deadline);
-        batch.forEach((article, index) => {
-          if (matched[index]) itemFor.set(article, matched[index]);
-        });
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(GROQ_CONCURRENCY, batches.length) }, worker));
+    const batches = [{ mode: "full", stories: articles.slice(0, GROQ_FULL_STORIES) }];
+    for (let i = GROQ_FULL_STORIES; i < articles.length; i += GROQ_SUMMARY_BATCH) {
+      batches.push({ mode: "summary", stories: articles.slice(i, i + GROQ_SUMMARY_BATCH) });
+    }
+    // Sequential on purpose: parallel calls only trip the per-minute token limit sooner.
+    for (const { mode, stories } of batches) {
+      if (!stories.length) continue;
+      const matched = await requestBatch(stories, apiKey, model, deadline, mode);
+      stories.forEach((article, index) => {
+        if (matched[index]) itemFor.set(article, matched[index]);
+      });
+    }
   } else {
     console.warn("GROQ_API_KEY or GROQ_MODEL is missing; returning briefs from feed text");
   }
