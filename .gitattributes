@@ -149,3 +149,4 @@
 public/newsphere/fa-solid-900.woff2 -filter -diff -merge -text
 public/newsphere/fa-regular-400.woff2 -filter -diff -merge -text
 public/newsphere/fa-brands-400.woff2 -filter -diff -merge -text
+public/masthead.webp -filter -diff -merge -text
