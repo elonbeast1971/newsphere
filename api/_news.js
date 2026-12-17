@@ -16,6 +16,8 @@ const GROQ_MAX_RETRY_DELAY_MS = 3000;
 const GROQ_MAX_TOKENS = 3800;
 export const CACHE_OK = "public, max-age=0, s-maxage=21600, stale-while-revalidate=300";
 export const CACHE_NONE = "no-store";
+// Brief-only results: short CDN cache so visitors still get a fast cached response, but Groq is retried within minutes.
+export const CACHE_BRIEF = "public, max-age=0, s-maxage=300, stale-while-revalidate=600";
 const BODY_MIN_WORDS = 150;
 const BODY_MAX_WORDS = 420;
 
