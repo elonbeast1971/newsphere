@@ -3,6 +3,8 @@ import { SITE_NAME, POLICY_PAGES } from './siteConfig.js'
 import { POLICIES } from './policyContent.js'
 
 const page = 'mx-auto w-[calc(100%-32px)] max-w-[1270px] @min-[800px]:w-[calc(100%-50px)]'
+// Content below the header keeps clear of the floating language button (about 97px wide from the left edge).
+const clearLanguageButton = 'pl-[88px] @min-[800px]:pl-[84px] @min-[1520px]:pl-0'
 
 type Post = {
   title: string
@@ -177,7 +179,7 @@ function BreakingTicker({ posts, open }: { posts: Post[]; open: OpenPost }) {
   if (!posts.length) return null
   return <>
     <div className="bg-paper">
-      <div className={`${page} flex min-w-0`}>
+      <div className={`${page} ${clearLanguageButton} flex min-w-0`}>
         <div className="min-h-[45px] shrink-0 bg-[#b50000] px-[14px] flex items-center text-[14px] font-bold text-white">EXCLUSIVE</div>
         <div className="min-w-0 flex-1 overflow-hidden">
           <div className="ticker-track flex items-center gap-x-[49px] py-0">
@@ -207,7 +209,7 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
   return <>
       <BreakingTicker posts={posts} open={open} />
     <section id="headlines" aria-label="Top stories" className="bg-[#121212] text-white">
-      <div className={`${page} grid gap-5 pt-[30px] pb-[15px] @min-[740px]:grid-cols-2 @min-[1000px]:grid-cols-[324fr_496fr_410fr]`}>
+      <div className={`${page} ${clearLanguageButton} grid gap-5 pt-[30px] pb-[15px] @min-[740px]:grid-cols-2 @min-[1000px]:grid-cols-[324fr_496fr_410fr]`}>
         <div className="order-2 grid content-start gap-[12px] @min-[1000px]:order-1">
           {posts.slice(0, 5).map((post, index) => <Thumbnail key={post.slug || index} rank={index + 1} post={post} open={open} filter={filter} dark compact />)}
         </div>
@@ -218,7 +220,7 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
         <div className="order-3"><NewsTabs dark open={open} filter={filter} posts={posts} /></div>
       </div>
     </section>
-    <main className={`${page} pt-[52px] pb-[40px]`}>
+    <main className={`${page} ${clearLanguageButton} pt-[52px] pb-[40px]`}>
       <section id="featured" className="mb-[50px]">
         <SectionTitle center>Featured Story</SectionTitle>
         <div className="grid gap-5 @min-[630px]:grid-cols-2 @min-[1000px]:grid-cols-3">
@@ -287,7 +289,7 @@ function SourcesList({ sources }: { sources: { title: string; source: string; ur
 }
 
 function PageLayout({ sidebar, children, posts, open, filter }: { sidebar?: boolean; children: ReactNode; posts: Post[]; open: OpenPost; filter: Filter }) {
-  return <main className={`${page} pt-[40px] pb-[50px]`}>
+  return <main className={`${page} ${clearLanguageButton} pt-[40px] pb-[50px]`}>
     <div className={sidebar ? 'grid items-start gap-5 @min-[940px]:grid-cols-[879fr_371fr]' : ''}>
       <div className="min-w-0 bg-white px-[20px] py-[26px] @min-[650px]:px-[36px] @min-[650px]:py-[34px]">{children}</div>
       {sidebar && <aside className="grid min-w-0 gap-[30px] @min-[940px]:sticky @min-[940px]:top-[90px]">
@@ -524,7 +526,7 @@ export default function App() {
       ) : path !== '/' ? (
         <PolicyPage path={path} posts={posts} open={open} filter={filter} />
       ) : posts.length === 0 ? (
-        <main className={`${page} min-h-[60vh] py-20 text-center`}>
+        <main className={`${page} ${clearLanguageButton} min-h-[60vh] py-20 text-center`}>
           {newsStatus === 'loading' ? (
             <p>Loading latest stories…</p>
           ) : (
@@ -535,7 +537,7 @@ export default function App() {
           )}
         </main>
       ) : result ? (
-        <main className={`${page} min-h-[55vh] py-8`}>
+        <main className={`${page} ${clearLanguageButton} min-h-[55vh] py-8`}>
           <button onClick={goHome} className="mb-3 min-h-[44px] font-bold hover:underline"><Icon name="left" className="mr-2 text-[12px]" />Back to homepage</button>
           <h2 ref={resultsTitle} tabIndex={-1} className="border-b-2 border-gold pb-2 font-heading text-[24px] font-bold">{result.title}</h2>
           <p className="mb-5 mt-2">{result.items.length} {result.items.length === 1 ? 'story' : 'stories'}</p>
@@ -545,7 +547,7 @@ export default function App() {
       ) : (
         <HomeContent open={open} filter={filter} now={now} popularLabel={strings.popular} posts={posts} />
       )}
-      <footer className="bg-ink py-7 text-white">
+      <footer className="bg-ink pt-7 pb-[92px] text-white">
         <div className={`${page} flex flex-wrap items-center justify-between gap-5`}>
           <button onClick={goHome} className="font-heading text-[22px] font-bold">NEWSPHERE</button>
           <SocialLinks />
