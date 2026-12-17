@@ -18,7 +18,7 @@ export default async function handler(req, res) {
   const slug = getSlug(req);
   const origin = requestOrigin(req);
   const shell = await loadShell(req);
-  const { stories, groqSummariesUsed } = await getStories();
+  const { stories, complete } = await getStories();
   const story = stories.find((item) => item.slug === slug);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
 
@@ -63,7 +63,7 @@ export default async function handler(req, res) {
     // Embed the current stories so the React app can render the story immediately on hydration (no loading state, no layout shift).
     bodyHtml: storyBodyHtml(story) + '<script type="application/json" id="initial-news">' + JSON.stringify(stories).replace(/</g, "\\u003c") + "</script>",
   });
-  res.setHeader("Cache-Control", groqSummariesUsed > 0 ? CACHE_OK : CACHE_BRIEF);
+  res.setHeader("Cache-Control", complete ? CACHE_OK : CACHE_BRIEF);
   res.statusCode = 200;
   return res.end(html);
 }

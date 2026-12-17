@@ -8,9 +8,9 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const { stories, groqSummariesUsed } = await getStories();
-  // Empty results are never cached. Full Groq summaries are cached for hours; responses that are only
-  // fallback briefs are cached briefly so the CDN still serves them fast while Groq is retried soon.
-  res.setHeader("Cache-Control", stories.length === 0 ? CACHE_NONE : groqSummariesUsed > 0 ? CACHE_OK : CACHE_BRIEF);
+  const { stories, complete } = await getStories();
+  // Empty results are never cached. Results where most stories have Groq summaries are cached for hours;
+  // mostly-brief results are cached briefly so the CDN still serves them fast while Groq is retried soon.
+  res.setHeader("Cache-Control", stories.length === 0 ? CACHE_NONE : complete ? CACHE_OK : CACHE_BRIEF);
   return res.status(200).json(stories);
 }
