@@ -40,7 +40,7 @@ const RELATED_CONCURRENCY = 8;
 // rate-limited or fails, only its own stories fall back to briefs.
 const GROQ_FULL_STORIES = 4;
 const GROQ_SUMMARY_BATCH = 20;
-const GROQ_SUMMARY_MAX_TOKENS = 2200;
+const GROQ_SUMMARY_MAX_TOKENS = 1600;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_ATTEMPTS = 2;
 const GROQ_ATTEMPT_TIMEOUT_MS = 30000;
@@ -555,8 +555,8 @@ function promptStories(articles, mode = "full") {
     articles.map((article) => ({
       title: article.title,
       source: article.source,
-      originalArticleText: cleanText(article.description).slice(0, mode === "full" ? 400 : 260),
-      relatedReporting: (mode === "full" ? article.related || [] : (article.related || []).slice(0, 1)).map((item) => ({
+      originalArticleText: cleanText(article.description).slice(0, mode === "full" ? 400 : 220),
+      relatedReporting: (mode === "full" ? article.related || [] : []).map((item) => ({
         title: item.title,
         source: item.source,
         description: cleanText(item.description).slice(0, 250),
@@ -670,6 +670,19 @@ export function usableBody(article, item) {
   if (inventsNames(combined, article)) return null;
   if (sentenceCount(whatHappened) < 2 || sentenceCount(whyItMatters) < 2) return null;
   return { whatHappened, whyItMatters, words: total };
+}
+
+// Diagnostic only: why usableBody turned a Groq body down (logged, never shown to readers).
+function bodyRejectReason(article, item) {
+  const whatHappened = cleanParagraphs(item.whatHappened);
+  const whyItMatters = cleanParagraphs(item.whyItMatters);
+  if (!whatHappened || !whyItMatters) return "missing section";
+  const total = wordCount(whatHappened) + wordCount(whyItMatters);
+  if (total < BODY_MIN_WORDS) return "too short (" + total + " words)";
+  const combined = whatHappened + " " + whyItMatters;
+  if (copiesSource(combined, article)) return "copies source wording";
+  if (inventsNames(combined, article)) return "unsupported name";
+  return "too few sentences";
 }
 
 export function slugify(title, url) {
@@ -804,6 +817,7 @@ async function generateStories(articles, apiKey, model) {
 
     const body = aiSummary ? usableBody(article, item) : null;
     if (body) bodiesUsed += 1;
+    else if (aiSummary && (item?.whatHappened || item?.whyItMatters)) console.warn("Body rejected for \"" + article.title + "\": " + bodyRejectReason(article, item));
 
     return {
       title: cleanText(article.title),
