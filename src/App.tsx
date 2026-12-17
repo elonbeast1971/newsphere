@@ -179,7 +179,7 @@ function BreakingTicker({ posts, open }: { posts: Post[]; open: OpenPost }) {
   if (!posts.length) return null
   return <>
     <div className="bg-paper">
-      <div className={`${page} ${clearLanguageButton} flex min-w-0`}>
+      <div className={`${page} flex min-w-0`}>
         <div className="min-h-[45px] shrink-0 bg-[#b50000] px-[14px] flex items-center text-[14px] font-bold text-white">EXCLUSIVE</div>
         <div className="min-w-0 flex-1 overflow-hidden">
           <div className="ticker-track flex items-center gap-x-[49px] py-0">
@@ -243,7 +243,7 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
           </section>
           <section id="slider" className="group">
             <SectionTitle>Featured Slider</SectionTitle>
-            {activeSlide && <div className="relative aspect-[1.675] min-h-[300px] overflow-hidden bg-ink text-white">
+            {activeSlide && <div className="relative aspect-[1.675] min-h-[300px] w-full min-w-0 max-w-full overflow-hidden bg-ink text-white">
               <a href={storyPath(activeSlide)} className="absolute inset-0 w-full" onClick={event => { event.preventDefault(); open(activeSlide) }} aria-label={`Open: ${activeSlide.title}`}>
                 <Picture key={activeSlide.image} file={activeSlide.image} external className="size-full" />
                 <span className="absolute inset-0 bg-linear-to-t from-black/85 via-transparent to-transparent" />
@@ -548,12 +548,12 @@ export default function App() {
         <HomeContent open={open} filter={filter} now={now} popularLabel={strings.popular} posts={posts} />
       )}
       <footer className="bg-ink pt-7 pb-[92px] text-white">
-        <div className={`${page} flex flex-wrap items-center justify-between gap-5`}>
+        <div className={`${page} ${clearLanguageButton} flex flex-wrap items-center justify-between gap-5`}>
           <button onClick={goHome} className="font-heading text-[22px] font-bold">NEWSPHERE</button>
           <SocialLinks />
           <p className="text-[14px]">©️ {now.getFullYear()} Newsphere</p>
         </div>
-        <nav aria-label="Site information" className={`${page} mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t border-white/15 pt-4 text-[14px]`}>
+        <nav aria-label="Site information" className={`${page} ${clearLanguageButton} mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t border-white/15 pt-4 text-[14px]`}>
           {POLICY_PAGES.map(item => <SiteLink key={item.path} href={item.path} className="hover:text-gold hover:underline">{item.label}</SiteLink>)}
         </nav>
       </footer>
