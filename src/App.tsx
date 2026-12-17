@@ -422,7 +422,10 @@ export default function App() {
     const timer = window.setTimeout(() => controller.abort(), 25000)
     let cancelled = false
     async function loadNews() {
-      if (!initialPosts.length) setNewsStatus('loading')
+      // Article pages already carry the server-rendered stories; keep them so the page does not swap
+      // to a different version (e.g. full write-up vs brief) and shift after hydration.
+      if (initialPosts.length) return
+      setNewsStatus('loading')
       try {
         const res = await fetch('/api/rewrite-news', { signal: controller.signal })
         if (!res.ok) throw new Error('Rewrite endpoint failed')
