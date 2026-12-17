@@ -18,6 +18,29 @@ type Post = {
   kind?: 'article' | 'brief'
   body?: { whatHappened: string; whyItMatters: string } | null
   sources?: { title: string; source: string; url: string }[]
+  category?: string
+  publishedAt?: string
+}
+
+const tags = ['News', 'Business', 'World', 'Science', 'Health', 'Sport', 'Stories']
+
+// Clean editorial artwork per category, used when a feed item has no photo or its photo fails to load.
+const categoryArt = (post: Post) => {
+  const category = (post.category || post.tags[0] || 'News').toLowerCase()
+  return '/category/' + (tags.some(tag => tag.toLowerCase() === category) ? category : 'news') + '.svg'
+}
+
+function timeAgo(value: string | undefined, now: Date) {
+  const time = value ? Date.parse(value) : NaN
+  if (Number.isNaN(time)) return 'Recently'
+  const minutes = Math.floor((now.getTime() - time) / 60000)
+  if (minutes < 1) return 'Just now'
+  if (minutes < 60) return minutes + (minutes === 1 ? ' minute ago' : ' minutes ago')
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return hours + (hours === 1 ? ' hour ago' : ' hours ago')
+  const days = Math.floor(hours / 24)
+  if (days < 7) return days + (days === 1 ? ' day ago' : ' days ago')
+  return new Date(time).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 const storyPath = (post: Post) => '/article/' + encodeURIComponent(post.slug)
@@ -27,8 +50,10 @@ function mapStories(data: unknown): Post[] {
   return data.map((a: any, i: number) => ({
     title: a.title,
     slug: typeof a.slug === 'string' && a.slug ? a.slug : a.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + i,
-    tags: a.source ? [a.source] : ['News'],
-    image: a.image || `https://picsum.photos/seed/${encodeURIComponent(a.title || i)}/800/450`,
+    tags: [typeof a.category === 'string' && a.category ? a.category : 'News'],
+    image: typeof a.image === 'string' && /^https:\/\//.test(a.image) ? a.image : '',
+    category: typeof a.category === 'string' && a.category ? a.category : 'News',
+    publishedAt: typeof a.publishedAt === 'string' ? a.publishedAt : '',
     url: a.url,
     description: a.rewritten || '',
     source: a.source || '',
@@ -95,11 +120,12 @@ function Icon({ name, className = '' }: { name: keyof typeof glyphs; className?:
   return <span aria-hidden="true" className={`inline-block font-normal ${face} ${className}`}>{glyphs[name]}</span>
 }
 
-function Picture({ file, alt = '', className = '', external }: { file: string; alt?: string; className?: string; external?: boolean }) {
-  const [failed, setFailed] = useState(false)
-  if (failed || !file) return <span role={alt ? 'img' : undefined} aria-label={alt || undefined} className={`block bg-[#3d3d3d] ${className}`} />
-  const src = external || file.startsWith('http') ? file : file
-  return <img className={`block object-cover ${className}`} src={src} alt={alt} onError={() => setFailed(true)} />
+function Picture({ file, fallback = '', alt = '', className = '' }: { file: string; fallback?: string; alt?: string; className?: string; external?: boolean }) {
+  // 0: story photo, 1: category artwork, 2: plain block (both failed)
+  const [stage, setStage] = useState(0)
+  const src = stage === 0 && file ? file : stage < 2 && fallback ? fallback : ''
+  if (!src) return <span role={alt ? 'img' : undefined} aria-label={alt || undefined} className={`block bg-[#3d3d3d] ${className}`} />
+  return <img key={src} className={`block object-cover ${className}`} src={src} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setStage(current => current === 0 && file && fallback ? 1 : 2)} />
 }
 
 function SectionTitle({ children, center, tools }: { children: ReactNode; center?: boolean; tools?: ReactNode }) {
@@ -114,9 +140,11 @@ function Categories({ post, filter, dark, compact }: { post: Post; filter: Filte
   </div>
 }
 
-function Meta({ now, source }: { now: Date; source?: string }) {
+function Meta({ now, source, published }: { now: Date; source?: string; published?: string }) {
+  const label = timeAgo(published, now)
+  const time = published && !Number.isNaN(Date.parse(published)) ? published : undefined
   return <div className="mt-[10px] flex flex-wrap gap-x-[11px] text-[12px] leading-5">
-    <span><Icon name="clock" /> Just now</span>
+    <span><Icon name="clock" /> {time ? <time dateTime={time} title={new Date(time).toLocaleString('en-US')}>{label}</time> : label}</span>
     {source && <span><Icon name="edit" /> {source}</span>}
   </div>
 }
@@ -130,7 +158,7 @@ function Headline({ post, open, className = '' }: Pick<PostProps, 'post' | 'open
 function Thumbnail({ post, open, filter, dark, compact, rank, height = 'h-[100px]' }: PostProps & { dark?: boolean; compact?: boolean; rank?: number; height?: string }) {
   return <article className={`flex min-w-0 ${rank ? 'items-center gap-[15px] bg-[#222] px-[10px]' : dark ? 'bg-[#272727]' : 'bg-white'}`}>
     {rank ? <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open story ${rank}: ${post.title}`} className="grid h-[34px] w-[29px] shrink-0 place-items-center bg-gold text-[16px] font-bold text-ink">{rank}</a>
-      : <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`block w-1/4 shrink-0 self-stretch ${height}`}><Picture key={post.image} file={post.image} external className="h-full w-full" /></a>}
+      : <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`block w-1/4 shrink-0 self-stretch ${height}`}><Picture key={post.image} file={post.image} fallback={categoryArt(post)} external className="h-full w-full" /></a>}
     <div className={`flex min-w-0 flex-1 flex-col justify-center py-[9px] ${rank ? 'min-h-[100px] pr-[8px]' : 'px-[15px]'}`}>
       <Categories post={post} filter={filter} dark={dark} compact={compact} />
       <Headline post={post} open={open} className="text-[14px]" />
@@ -140,7 +168,7 @@ function Thumbnail({ post, open, filter, dark, compact, rank, height = 'h-[100px
 
 function Photo({ post, open, className }: Pick<PostProps, 'post' | 'open'> & { className: string }) {
   return <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`relative block w-full overflow-hidden bg-[#3d3d3d] text-white ${className}`}>
-    <Picture key={post.image} file={post.image} external className="h-full w-full" />
+    <Picture key={post.image} file={post.image} fallback={categoryArt(post)} external className="h-full w-full" />
   </a>
 }
 
@@ -153,13 +181,25 @@ function FeatureCard({ post, open, filter, now, variant = 'grid' }: PostProps & 
     <div className={`flex min-w-0 flex-col justify-center ${row ? 'p-[20px] @min-[650px]:py-[25px] @min-[650px]:pr-[15px] @min-[650px]:pl-[30px]' : 'px-[15px] pt-[18px] pb-[17px]'}`}>
       <Categories post={post} filter={filter} dark={hero} compact={hero} />
       <Headline post={post} open={open} className={`${carousel ? 'text-[16px]' : 'text-[22px]'} ${carousel || hero ? '' : 'mt-[2px]'}`} />
-      <Meta now={now} source={post.source} />
+      <Meta now={now} source={post.source} published={post.publishedAt} />
       {row && <p className="mt-5 leading-6 text-[#414141]">{post.description || ''}</p>}
     </div>
   </article>
 }
 
-const tabs = [{ label: 'Latest', icon: 'clock', items: [0, 1, 2, 3, 4] }, { label: 'Popular', icon: 'fire', items: [10, 0, 1, 2, 3] }, { label: 'Trending', icon: 'bolt', items: [3, 4, 0, 2, 1] }] as const
+const byNewest = (posts: Post[]) => [...posts].sort((a, b) => (Date.parse(b.publishedAt || '') || 0) - (Date.parse(a.publishedAt || '') || 0))
+// Takes count posts starting at start, wrapping around (without repeats) when there are fewer stories.
+function postRange(posts: Post[], start: number, count: number) {
+  if (!posts.length) return []
+  const out: Post[] = []
+  for (let i = 0; i < Math.min(count, posts.length); i += 1) out.push(posts[(start + i) % posts.length])
+  return out
+}
+const tabs = [
+  { label: 'Latest', icon: 'clock', pick: (posts: Post[]) => byNewest(posts).slice(0, 5) },
+  { label: 'Popular', icon: 'fire', pick: (posts: Post[]) => postRange(posts, 5, 5) },
+  { label: 'Trending', icon: 'bolt', pick: (posts: Post[]) => postRange(posts, 10, 5) },
+] as const
 function NewsTabs({ open, filter, dark = false, posts }: { open: OpenPost; filter: Filter; dark?: boolean; posts: Post[] }) {
   const [selected, setSelected] = useState(0)
   const refs = useRef<(HTMLButtonElement | null)[]>([])
@@ -174,7 +214,7 @@ function NewsTabs({ open, filter, dark = false, posts }: { open: OpenPost; filte
       </button>)}
     </div>
     <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${selected}`} className="grid gap-[10px]">
-      {tabs[selected].items.map(index => posts[index] && <Thumbnail key={posts[index].slug || index} post={posts[index]} filter={filter} open={open} dark={dark} compact={dark} height={dark ? 'h-[90px]' : 'h-[100px]'} />)}
+      {tabs[selected].pick(posts).map((post, index) => <Thumbnail key={post.slug || index} post={post} filter={filter} open={open} dark={dark} compact={dark} height={dark ? 'h-[90px]' : 'h-[100px]'} />)}
     </div>
   </section>
 }
@@ -191,8 +231,6 @@ function SocialLinks() {
     {socials.map(([icon, label, href, color]) => <a key={icon} aria-label={label} href={href} target="_blank" rel="noreferrer" style={{ color }} className="grid size-[30px] place-items-center bg-white text-[13px] hover:bg-gold border-r border-paper"><Icon name={icon} /></a>)}
   </div>
 }
-
-const tags = ['News', 'Business', 'World', 'Science', 'Health', 'Sport', 'Stories']
 
 function SliderControls({ onStep, className = '' }: { onStep: (direction: number) => void; className?: string }) {
   return <div className={`flex gap-1 ${className}`}>
@@ -219,7 +257,7 @@ function BreakingTicker({ posts, open }: { posts: Post[]; open: OpenPost }) {
             {[...tickerPosts, ...tickerPosts].map((index, i) => posts[index] && (
               <a key={i} href={storyPath(posts[index])} className="flex min-h-[45px] shrink-0 items-center gap-[5px] text-[14px] font-bold hover:underline" onClick={event => { event.preventDefault(); open(posts[index]) }}>
                 <span className="relative grid size-[30px] shrink-0 place-items-center overflow-hidden rounded-full text-white">
-                  <Picture file={posts[index].image} external className="absolute inset-0 size-full brightness-[.66]" />
+                  <Picture file={posts[index].image} fallback={categoryArt(posts[index])} external className="absolute inset-0 size-full brightness-[.66]" />
                   <span className="relative text-[16px]">{(index % 5) + 1}</span>
                 </span>
                 {posts[index].title}
@@ -237,7 +275,7 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
   const [slider, setSlider] = useState(0)
   const tickerPosts = [0, 1, 2, 3, 4].filter(i => posts[i])
   const wrap = (index: number) => posts.length ? (index + posts.length) % posts.length : 0
-  const activeSlide = posts[slider] || posts[0]
+  const activeSlide = posts[wrap(14 + slider)] || posts[0]
 
   return <>
       <BreakingTicker posts={posts} open={open} />
@@ -257,7 +295,7 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
       <section id="featured" className="mb-[50px]">
         <SectionTitle center>Featured Story</SectionTitle>
         <div className="grid gap-5 @min-[630px]:grid-cols-2 @min-[1000px]:grid-cols-3">
-          {posts.slice(0, 6).map(post => <Thumbnail key={post.slug} post={post} open={open} filter={filter} compact />)}
+          {postRange(posts, 5, 6).map(post => <Thumbnail key={post.slug} post={post} open={open} filter={filter} compact />)}
         </div>
       </section>
       <div className="grid items-start gap-5 @min-[940px]:grid-cols-[879fr_371fr]">
@@ -265,25 +303,25 @@ function HomeContent({ open, filter, now, popularLabel, posts }: { open: OpenPos
           <section id="carousel" className="group mb-[22px]">
             <SectionTitle tools={<SliderControls className="opacity-100 @min-[1000px]:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onStep={step => setCarousel(wrap(carousel + step))} />}>Posts Carousel</SectionTitle>
             <div className="grid gap-5 @min-[540px]:grid-cols-2 @min-[780px]:grid-cols-3">
-              {[0, 1, 2].map((index) => posts[wrap(carousel + index)] && <div key={index} className={`min-w-0 ${index === 1 ? 'hidden @min-[540px]:block' : index === 2 ? 'hidden @min-[780px]:block' : ''}`}><FeatureCard variant="carousel" post={posts[wrap(carousel + index)]} open={open} filter={filter} now={now} /></div>)}
+              {[0, 1, 2].map((index) => posts[wrap(11 + carousel + index)] && <div key={index} className={`min-w-0 ${index === 1 ? 'hidden @min-[540px]:block' : index === 2 ? 'hidden @min-[780px]:block' : ''}`}><FeatureCard variant="carousel" post={posts[wrap(11 + carousel + index)]} open={open} filter={filter} now={now} /></div>)}
             </div>
           </section>
           <section id="posts-list" className="mb-[22px]">
             <SectionTitle>Latest Posts</SectionTitle>
             <div className="grid gap-5 @min-[620px]:grid-cols-2">
-              {posts.slice(0, 10).map(post => <Thumbnail key={post.slug} post={post} open={open} filter={filter} />)}
+              {byNewest(posts).slice(0, 10).map(post => <Thumbnail key={post.slug} post={post} open={open} filter={filter} />)}
             </div>
           </section>
           <section id="slider" className="group">
             <SectionTitle>Featured Slider</SectionTitle>
             {activeSlide && <div className="relative aspect-[1.675] min-h-[300px] w-full min-w-0 max-w-full overflow-hidden bg-ink text-white">
               <a href={storyPath(activeSlide)} className="absolute inset-0 w-full" onClick={event => { event.preventDefault(); open(activeSlide) }} aria-label={`Open: ${activeSlide.title}`}>
-                <Picture key={activeSlide.image} file={activeSlide.image} external className="size-full" />
+                <Picture key={activeSlide.image} file={activeSlide.image} fallback={categoryArt(activeSlide)} external className="size-full" />
                 <span className="absolute inset-0 bg-linear-to-t from-black/85 via-transparent to-transparent" />
               </a>
               <div className="pointer-events-none absolute inset-x-[25px] bottom-[25px] [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
                 <Categories post={activeSlide} filter={filter} />
-                <Headline post={activeSlide} open={open} className="mt-2 text-[23px] @min-[780px]:text-[32px]" /><Meta now={now} source={activeSlide.source} />
+                <Headline post={activeSlide} open={open} className="mt-2 text-[23px] @min-[780px]:text-[32px]" /><Meta now={now} source={activeSlide.source} published={activeSlide.publishedAt} />
               </div>
               <SliderControls className="absolute top-3 right-3 opacity-100 @min-[1000px]:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onStep={step => setSlider(wrap(slider + step))} />
             </div>}
@@ -362,7 +400,7 @@ function ArticlePage({ slug, posts, status, open, filter, now }: { slug: string;
       <Categories post={post} filter={filter} />
       {isArticle ? null : <p className="mb-3 inline-block bg-gold px-2 py-[2px] font-heading text-[12px] font-bold uppercase tracking-[.05em] text-ink">Brief</p>}
       <PageHeading>{post.title}</PageHeading>
-      <Meta now={now} source={post.source} />
+      <Meta now={now} source={post.source} published={post.publishedAt} />
       {isArticle && post.body ? <>
         <p className="my-6 border-l-4 border-gold pl-4 text-[18px] leading-7 font-medium">{post.description}</p>
         <section className="mt-6">
@@ -480,7 +518,10 @@ export default function App() {
   }, [])
   const filter: Filter = tag => {
     if (path !== '/') { navigate('/'); setPath('/') }
-    setResult({ title: tag, items: posts.filter(post => post.tags.some(x => x.toLowerCase().includes(tag.toLowerCase())) || post.title.toLowerCase().includes(tag.toLowerCase())) })
+    const wanted = tag.toLowerCase()
+    // "Stories" lists every story; other CATEGORIES entries match the story's category exactly.
+    const items = wanted === 'stories' ? posts : posts.filter(post => (post.category || '').toLowerCase() === wanted || post.tags.some(x => x.toLowerCase() === wanted))
+    setResult({ title: tag, items })
     setCategoriesOpen(false)
   }
   const open: OpenPost = post => { navigate(storyPath(post)); setPath(storyPath(post)); setResult(null) }

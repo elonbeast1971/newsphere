@@ -38,7 +38,8 @@ export default async function handler(req, res) {
   const canonical = origin + "/article/" + story.slug;
   const isArticle = story.kind === "article" && story.body;
   const description = String(story.rewritten || story.title).slice(0, 300);
-  const image = "https://picsum.photos/seed/" + encodeURIComponent(story.title) + "/1200/630";
+  // Real feed photo when there is one; otherwise the site banner (never a random stock photo).
+  const image = /^https:\/\//.test(story.image || "") ? story.image : origin + "/masthead.webp";
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": isArticle ? "NewsArticle" : "Article",
@@ -49,6 +50,8 @@ export default async function handler(req, res) {
     author: { "@type": "Organization", name: SITE_NAME },
     publisher: { "@type": "Organization", name: SITE_NAME },
     isBasedOn: (story.sources || []).map((s) => s.url),
+    ...(story.publishedAt ? { datePublished: story.publishedAt } : {}),
+    ...(story.category ? { articleSection: story.category } : {}),
   };
   const html = renderDocument(shell, {
     title: story.title + " | " + SITE_NAME,
