@@ -45,7 +45,8 @@ const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_ATTEMPTS = 2;
 const GROQ_ATTEMPT_TIMEOUT_MS = 30000;
 const GROQ_TOTAL_BUDGET_MS = 42000;
-const GROQ_MAX_RETRY_DELAY_MS = 8000;
+// Waiting out Groq's retry-after (often 2-25s) is cheaper than giving up; the overall budget still applies.
+const GROQ_MAX_RETRY_DELAY_MS = 25000;
 // Long bodies for a 4-story batch are roughly 2,000-2,600 output tokens; cap output to bound TPM use.
 const GROQ_MAX_TOKENS = 3800;
 // Long stale-while-revalidate: after the 6h window the CDN keeps serving the cached copy instantly
@@ -579,6 +580,8 @@ async function requestStories(articles, apiKey, model, timeoutMs, mode = "full")
       model,
       temperature: 0.3,
       max_tokens: mode === "full" ? GROQ_MAX_TOKENS : GROQ_SUMMARY_MAX_TOKENS,
+      // gpt-oss models reason before answering; low effort keeps those hidden tokens (and TPM use) small.
+      ...(/gpt-oss/i.test(model) ? { reasoning_effort: "low" } : {}),
       response_format: { type: "json_object" },
       messages: [
         {
@@ -717,10 +720,9 @@ async function requestBatch(batch, apiKey, model, deadline, mode = "full") {
     try {
       items = await requestStories(batch, apiKey, model, Math.min(GROQ_ATTEMPT_TIMEOUT_MS, remaining), mode);
       if (!items.length) throw new Error("Groq returned no usable stories");
-      const matched = matchItems(batch, items);
-      const flagged = matched.filter((item, index) => item && textProblems(item, batch[index])).length;
-      if (!flagged || attempt === GROQ_ATTEMPTS - 1) break;
-      console.warn("Groq text copied source wording or added unsupported names for " + flagged + " story(ies); retrying once");
+      // Flagged stories (copied wording, unsupported names) are dropped to briefs later instead of
+      // re-requesting the whole batch, which would spend the per-minute token budget twice.
+      break;
     } catch (error) {
       console.error(`Groq story attempt ${attempt + 1} failed:`, error);
       if (attempt < GROQ_ATTEMPTS - 1) {
@@ -735,21 +737,48 @@ async function requestBatch(batch, apiKey, model, deadline, mode = "full") {
   return matchItems(batch, items);
 }
 
+// Per-instance cache of accepted Groq text by story, so a later refresh only asks Groq about stories
+// it has not written yet. Keeps token use low and lets coverage fill in across refreshes.
+const aiCache = new Map();
+const AI_CACHE_MAX = 200;
+const aiKey = (article) => normalize(article.title) + "|" + article.url;
+
+function rememberAi(article, item, full) {
+  const key = aiKey(article);
+  const previous = aiCache.get(key);
+  if (previous?.full && !full) return;
+  aiCache.delete(key);
+  aiCache.set(key, { item, full });
+  while (aiCache.size > AI_CACHE_MAX) aiCache.delete(aiCache.keys().next().value);
+}
+
 async function generateStories(articles, apiKey, model) {
   const deadline = Date.now() + GROQ_TOTAL_BUDGET_MS;
   const itemFor = new Map();
+  const fullSet = new Set(articles.slice(0, GROQ_FULL_STORIES));
+  for (const article of articles) {
+    const cached = aiCache.get(aiKey(article));
+    if (cached && (cached.full || !fullSet.has(article))) itemFor.set(article, cached.item);
+  }
 
   if (apiKey && model) {
-    const batches = [{ mode: "full", stories: articles.slice(0, GROQ_FULL_STORIES) }];
-    for (let i = GROQ_FULL_STORIES; i < articles.length; i += GROQ_SUMMARY_BATCH) {
-      batches.push({ mode: "summary", stories: articles.slice(i, i + GROQ_SUMMARY_BATCH) });
+    const pending = articles.filter((article) => !itemFor.has(article));
+    const fullPending = pending.filter((article) => fullSet.has(article));
+    const summaryPending = pending.filter((article) => !fullSet.has(article));
+    const batches = [{ mode: "full", stories: fullPending }];
+    for (let i = 0; i < summaryPending.length; i += GROQ_SUMMARY_BATCH) {
+      batches.push({ mode: "summary", stories: summaryPending.slice(i, i + GROQ_SUMMARY_BATCH) });
     }
     // Sequential on purpose: parallel calls only trip the per-minute token limit sooner.
     for (const { mode, stories } of batches) {
       if (!stories.length) continue;
       const matched = await requestBatch(stories, apiKey, model, deadline, mode);
       stories.forEach((article, index) => {
-        if (matched[index]) itemFor.set(article, matched[index]);
+        if (!matched[index]) return;
+        itemFor.set(article, matched[index]);
+        if (usableSummary(article, matched[index].summary)) {
+          rememberAi(article, matched[index], mode === "full" && Boolean(usableBody(article, matched[index])));
+        }
       });
     }
   } else {
@@ -791,7 +820,9 @@ async function generateStories(articles, apiKey, model) {
     };
   });
 
-  return { stories: result, groqSummariesUsed, bodiesUsed };
+  // "complete" when most stories have original AI summaries: only then is the result cached for hours.
+  const complete = result.length > 0 && groqSummariesUsed >= Math.ceil(result.length / 2);
+  return { stories: result, groqSummariesUsed, bodiesUsed, complete };
 }
 
 // Picks up to perCategory fresh, distinct stories per category (no outlet supplies more than 3 of 4
@@ -871,8 +902,11 @@ async function buildFresh() {
 let memo = null;
 const MEMO_TTL_MS = 10 * 60 * 1000;
 
+const MEMO_PARTIAL_TTL_MS = 90 * 1000;
+
 export async function getStories() {
-  if (memo && Date.now() - memo.at < MEMO_TTL_MS && memo.value.groqSummariesUsed > 0) {
+  const age = memo ? Date.now() - memo.at : Infinity;
+  if (memo && ((memo.value.complete && age < MEMO_TTL_MS) || age < MEMO_PARTIAL_TTL_MS)) {
     return memo.value;
   }
   try {
@@ -881,6 +915,6 @@ export async function getStories() {
     return value;
   } catch (error) {
     console.error("Failed to refresh news stories:", error);
-    return { stories: [], groqSummariesUsed: 0, bodiesUsed: 0, failed: true };
+    return { stories: [], groqSummariesUsed: 0, bodiesUsed: 0, complete: false, failed: true };
   }
 }
