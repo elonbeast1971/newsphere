@@ -1,4 +1,4 @@
-import { getStories, CACHE_OK, CACHE_NONE } from "./_news.js";
+import { getStories, CACHE_OK, CACHE_BRIEF, CACHE_NONE } from "./_news.js";
 import { SITE_NAME } from "../src/siteConfig.js";
 import { loadShell, renderDocument, requestOrigin, storyBodyHtml, escapeHtml } from "./_render.js";
 
@@ -57,9 +57,10 @@ export default async function handler(req, res) {
     type: "article",
     image,
     jsonLd,
-    bodyHtml: storyBodyHtml(story),
+    // Embed the current stories so the React app can render the story immediately on hydration (no loading state, no layout shift).
+    bodyHtml: storyBodyHtml(story) + '<script type="application/json" id="initial-news">' + JSON.stringify(stories).replace(/</g, "\\u003c") + "</script>",
   });
-  res.setHeader("Cache-Control", groqSummariesUsed > 0 ? CACHE_OK : CACHE_NONE);
+  res.setHeader("Cache-Control", groqSummariesUsed > 0 ? CACHE_OK : CACHE_BRIEF);
   res.statusCode = 200;
   return res.end(html);
 }

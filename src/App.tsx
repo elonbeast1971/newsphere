@@ -22,6 +22,33 @@ type Post = {
 
 const storyPath = (post: Post) => '/article/' + encodeURIComponent(post.slug)
 
+function mapStories(data: unknown): Post[] {
+  if (!Array.isArray(data)) return []
+  return data.map((a: any, i: number) => ({
+    title: a.title,
+    slug: typeof a.slug === 'string' && a.slug ? a.slug : a.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + i,
+    tags: a.source ? [a.source] : ['News'],
+    image: a.image || `https://picsum.photos/seed/${encodeURIComponent(a.title || i)}/800/450`,
+    url: a.url,
+    description: a.rewritten || '',
+    source: a.source || '',
+    kind: a.kind === 'article' && a.body ? 'article' : 'brief',
+    body: a.body && typeof a.body.whatHappened === 'string' && typeof a.body.whyItMatters === 'string' ? a.body : null,
+    sources: Array.isArray(a.sources) ? a.sources.filter((x: any) => x && typeof x.url === 'string') : [],
+  }))
+}
+
+// Article pages are server-rendered with the current stories embedded as JSON, so the
+// hydrated page can show the story (and the ticker) straight away instead of a loading state.
+function readInitialStories(): Post[] {
+  try {
+    const el = document.getElementById('initial-news')
+    return el ? mapStories(JSON.parse(el.textContent || '[]')) : []
+  } catch {
+    return []
+  }
+}
+
 function navigate(href: string) {
   window.history.pushState({}, '', href)
   window.dispatchEvent(new PopStateEvent('popstate'))
@@ -176,12 +203,18 @@ function SliderControls({ onStep, className = '' }: { onStep: (direction: number
 
 function BreakingTicker({ posts, open }: { posts: Post[]; open: OpenPost }) {
   const tickerPosts = [0, 1, 2, 3, 4].filter(i => posts[i])
-  if (!posts.length) return null
+  // Keep the 45px ticker row reserved while stories load so the content below does not jump down when they arrive.
+  if (!posts.length) return <div className="bg-paper" aria-hidden="true">
+    <div className={`${page} flex min-w-0`}>
+      <div className="min-h-[45px] shrink-0 bg-[#b50000] px-[14px] flex items-center text-[14px] font-bold text-white">EXCLUSIVE</div>
+      <div className="min-h-[45px] min-w-0 flex-1" />
+    </div>
+  </div>
   return <>
     <div className="bg-paper">
       <div className={`${page} flex min-w-0`}>
         <div className="min-h-[45px] shrink-0 bg-[#b50000] px-[14px] flex items-center text-[14px] font-bold text-white">EXCLUSIVE</div>
-        <div className="min-w-0 flex-1 overflow-hidden">
+        <div className="ml-[10px] min-w-0 flex-1 overflow-hidden">
           <div className="ticker-track flex items-center gap-x-[49px] py-0">
             {[...tickerPosts, ...tickerPosts].map((index, i) => posts[index] && (
               <a key={i} href={storyPath(posts[index])} className="flex min-h-[45px] shrink-0 items-center gap-[5px] text-[14px] font-bold hover:underline" onClick={event => { event.preventDefault(); open(posts[index]) }}>
@@ -315,7 +348,7 @@ function ArticlePage({ slug, posts, status, open, filter, now }: { slug: string;
   usePageMeta(post ? `${post.title} | ${SITE_NAME}` : `Story | ${SITE_NAME}`, post?.description || 'News story on Newsphere', '/article/' + encodeURIComponent(slug))
   if (!post) {
     return <PageLayout posts={posts} open={open} filter={filter}>
-      {status === 'loading' ? <p className="py-16 text-center">Loading latest stories…</p> : <div className="py-12 text-center">
+      {status === 'loading' ? <p className="min-h-[100vh] py-16 text-center">Loading latest stories…</p> : <div className="py-12 text-center">
         <PageHeading>Story not found</PageHeading>
         <p className="mb-5">This story may have moved out of the latest headlines.</p>
         <SiteLink href="/" className="inline-flex min-h-[44px] items-center bg-gold px-4 font-bold text-ink">Back to homepage</SiteLink>
@@ -373,8 +406,9 @@ export default function App() {
   const [languageMenu, setLanguageMenu] = useState(false)
   const [language, setLanguage] = useState<keyof typeof interfaceText>('EN')
   const [scrolled, setScrolled] = useState(false)
-  const [posts, setPosts] = useState<Post[]>([])
-  const [newsStatus, setNewsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [initialPosts] = useState<Post[]>(readInitialStories)
+  const [posts, setPosts] = useState<Post[]>(initialPosts)
+  const [newsStatus, setNewsStatus] = useState<'loading' | 'ready' | 'error'>(initialPosts.length ? 'ready' : 'loading')
   const [reloadKey, setReloadKey] = useState(0)
   const [categoriesOpen, setCategoriesOpen] = useState(false)
   const [path, setPath] = useState(() => window.location.pathname.replace(/\/+$/, '') || '/')
@@ -388,29 +422,18 @@ export default function App() {
     const timer = window.setTimeout(() => controller.abort(), 25000)
     let cancelled = false
     async function loadNews() {
-      setNewsStatus('loading')
+      if (!initialPosts.length) setNewsStatus('loading')
       try {
         const res = await fetch('/api/rewrite-news', { signal: controller.signal })
         if (!res.ok) throw new Error('Rewrite endpoint failed')
         const data = await res.json()
         if (cancelled) return
         if (!Array.isArray(data) || !data.length) {
-          setNewsStatus('error')
+          if (!initialPosts.length) setNewsStatus('error')
           return
         }
 
-        const mapped: Post[] = data.map((a: any, i: number) => ({
-          title: a.title,
-          slug: typeof a.slug === 'string' && a.slug ? a.slug : a.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + i,
-          tags: a.source ? [a.source] : ['News'],
-          image: a.image || `https://picsum.photos/seed/${encodeURIComponent(a.title || i)}/800/450`,
-          url: a.url,
-          description: a.rewritten || '',
-          source: a.source || '',
-          kind: a.kind === 'article' && a.body ? 'article' : 'brief',
-          body: a.body && typeof a.body.whatHappened === 'string' && typeof a.body.whyItMatters === 'string' ? a.body : null,
-          sources: Array.isArray(a.sources) ? a.sources.filter((x: any) => x && typeof x.url === 'string') : [],
-        }))
+        const mapped: Post[] = mapStories(data)
 
         if (mapped.length) {
           setPosts(mapped)
@@ -420,7 +443,7 @@ export default function App() {
         }
       } catch (err) {
         console.error('Failed to load rewritten news:', err)
-        if (!cancelled) setNewsStatus('error')
+        if (!cancelled && !initialPosts.length) setNewsStatus('error')
       } finally {
         window.clearTimeout(timer)
       }
@@ -431,7 +454,7 @@ export default function App() {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [reloadKey])
+  }, [reloadKey, initialPosts])
 
   useEffect(() => {
     const onPop = () => { setPath(window.location.pathname.replace(/\/+$/, '') || '/'); setResult(null) }
@@ -477,7 +500,7 @@ export default function App() {
           </div>
           <div className="hidden @min-[540px]:block"><SocialLinks /></div>
         </div>
-        <div className="bg-[#1a1a1a] bg-[linear-gradient(#000a,#000a),url('/masthead.svg')] bg-cover bg-[center_30%] h-[140px] @min-[740px]:h-[180px] flex items-center">
+        <div className="bg-[#1a1a1a] bg-[linear-gradient(#000a,#000a),url('/masthead.webp')] bg-cover bg-[center_30%] h-[140px] @min-[740px]:h-[180px] flex items-center">
           <div className={`${page} py-0`}>
             <h1 className="font-heading text-[30px] leading-tight font-bold @min-[740px]:text-[40px]"><button onClick={goHome}>NEWSPHERE</button></h1>
           </div>
@@ -526,7 +549,9 @@ export default function App() {
       ) : path !== '/' ? (
         <PolicyPage path={path} posts={posts} open={open} filter={filter} />
       ) : posts.length === 0 ? (
-        <main className={`${page} ${clearLanguageButton} min-h-[60vh] py-20 text-center`}>
+        <>
+        <BreakingTicker posts={posts} open={open} />
+        <main className={`${page} ${clearLanguageButton} min-h-[100vh] py-20 text-center`}>
           {newsStatus === 'loading' ? (
             <p>Loading latest stories…</p>
           ) : (
@@ -536,6 +561,7 @@ export default function App() {
             </div>
           )}
         </main>
+        </>
       ) : result ? (
         <main className={`${page} ${clearLanguageButton} min-h-[55vh] py-8`}>
           <button onClick={goHome} className="mb-3 min-h-[44px] font-bold hover:underline"><Icon name="left" className="mr-2 text-[12px]" />Back to homepage</button>

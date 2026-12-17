@@ -1,4 +1,4 @@
-import { getStories, CACHE_OK, CACHE_NONE } from "./_news.js";
+import { getStories, CACHE_OK, CACHE_BRIEF, CACHE_NONE } from "./_news.js";
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -9,8 +9,8 @@ export default async function handler(req, res) {
   }
 
   const { stories, groqSummariesUsed } = await getStories();
-  // Don't cache empty results or results where Groq produced nothing and every story is a fallback brief.
-  const cacheable = stories.length > 0 && groqSummariesUsed > 0;
-  res.setHeader("Cache-Control", cacheable ? CACHE_OK : CACHE_NONE);
+  // Empty results are never cached. Full Groq summaries are cached for hours; responses that are only
+  // fallback briefs are cached briefly so the CDN still serves them fast while Groq is retried soon.
+  res.setHeader("Cache-Control", stories.length === 0 ? CACHE_NONE : groqSummariesUsed > 0 ? CACHE_OK : CACHE_BRIEF);
   return res.status(200).json(stories);
 }
