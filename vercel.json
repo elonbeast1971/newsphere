@@ -1,3 +1,12 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/article/:slug", "destination": "/api/article?slug=:slug" },
+    { "source": "/about", "destination": "/api/page?path=/about" },
+    { "source": "/contact", "destination": "/api/page?path=/contact" },
+    { "source": "/privacy-policy", "destination": "/api/page?path=/privacy-policy" },
+    { "source": "/terms", "destination": "/api/page?path=/terms" },
+    { "source": "/editorial-policy", "destination": "/api/page?path=/editorial-policy" },
+    { "source": "/sitemap.xml", "destination": "/api/sitemap" }
+  ]
 }
