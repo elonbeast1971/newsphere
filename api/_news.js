@@ -2,22 +2,56 @@
 // Used by /api/rewrite-news (JSON for the homepage), /api/article (server-rendered article pages),
 // and /api/sitemap.
 
-const FEEDS = [
-  "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en",
-  "https://feeds.bbci.co.uk/news/world/rss.xml",
+// Topic feeds for every CATEGORIES menu entry ("Stories" on the site means all stories).
+// Each category merges two outlets so one slow or failing feed never empties a section.
+export const CATEGORY_FEEDS = [
+  { category: "News", feeds: [
+    { url: "https://feeds.npr.org/1001/rss.xml", source: "NPR" },
+    { url: "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en", source: "Google News" },
+  ] },
+  { category: "World", feeds: [
+    { url: "https://feeds.bbci.co.uk/news/world/rss.xml", source: "BBC News" },
+    { url: "https://feeds.npr.org/1004/rss.xml", source: "NPR" },
+  ] },
+  { category: "Business", feeds: [
+    { url: "https://feeds.bbci.co.uk/news/business/rss.xml", source: "BBC News" },
+    { url: "https://feeds.npr.org/1006/rss.xml", source: "NPR" },
+  ] },
+  { category: "Science", feeds: [
+    { url: "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml", source: "BBC News" },
+    { url: "https://feeds.npr.org/1007/rss.xml", source: "NPR" },
+  ] },
+  { category: "Health", feeds: [
+    { url: "https://feeds.bbci.co.uk/news/health/rss.xml", source: "BBC News" },
+    { url: "https://feeds.npr.org/1128/rss.xml", source: "NPR" },
+  ] },
+  { category: "Sport", feeds: [
+    { url: "https://feeds.bbci.co.uk/sport/rss.xml", source: "BBC Sport" },
+    { url: "https://www.espn.com/espn/rss/news", source: "ESPN" },
+  ] },
 ];
-const NEWS_LIMIT = 4;
+export const CATEGORIES = CATEGORY_FEEDS.map((group) => group.category);
+const PER_CATEGORY = 4;
+const FEED_TIMEOUT_MS = 5000;
+const RELATED_TIMEOUT_MS = 4000;
+const RELATED_CONCURRENCY = 8;
+// Stories are written in small batches so one slow or rate-limited Groq call only turns its own
+// batch into briefs; batches run a few at a time, top stories first.
+const GROQ_BATCH_SIZE = 4;
+const GROQ_CONCURRENCY = 3;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_ATTEMPTS = 2;
 const GROQ_ATTEMPT_TIMEOUT_MS = 30000;
 const GROQ_TOTAL_BUDGET_MS = 42000;
 const GROQ_MAX_RETRY_DELAY_MS = 3000;
-// Long bodies for 4 stories are roughly 2,000-2,600 output tokens; cap output to bound TPM use.
+// Long bodies for a 4-story batch are roughly 2,000-2,600 output tokens; cap output to bound TPM use.
 const GROQ_MAX_TOKENS = 3800;
-export const CACHE_OK = "public, max-age=0, s-maxage=21600, stale-while-revalidate=300";
+// Long stale-while-revalidate: after the 6h window the CDN keeps serving the cached copy instantly
+// while one background request rebuilds it, so visitors never wait on feeds + Groq.
+export const CACHE_OK = "public, max-age=0, s-maxage=21600, stale-while-revalidate=86400";
 export const CACHE_NONE = "no-store";
 // Brief-only results: short CDN cache so visitors still get a fast cached response, but Groq is retried within minutes.
-export const CACHE_BRIEF = "public, max-age=0, s-maxage=300, stale-while-revalidate=600";
+export const CACHE_BRIEF = "public, max-age=0, s-maxage=300, stale-while-revalidate=3600";
 const BODY_MIN_WORDS = 150;
 const BODY_MAX_WORDS = 420;
 
@@ -89,10 +123,62 @@ function getTag(xml, name) {
   return match ? decodeXml(match[1]) : "";
 }
 
-function parseFeed(xml) {
+function getAttr(tag, name) {
+  const match = tag.match(new RegExp("\\s" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", "i"));
+  return match ? decodeXml(match[1] ?? match[2] ?? "") : "";
+}
+
+// Real story photos only: https, not a tracking pixel, not a placeholder like src='undefined'.
+export function isUsableImage(url) {
+  if (typeof url !== "string") return false;
+  const value = url.trim();
+  if (!/^https:\/\/[^\s'"<>]+$/i.test(value)) return false;
+  if (/undefined|pixel|tracking|spacer|1x1|blank\.|\.gif(\?|$)/i.test(value)) return false;
+  return true;
+}
+
+// Requests a card-sized rendition instead of a full-resolution original (or a tiny thumbnail).
+export function sizeImage(url) {
+  return url
+    .replace(/(ichef\.bbci\.co\.uk\/(?:ace|news)\/(?:standard|ws))\/\d+\//, "$1/480/")
+    .replace(/(brightspotcdn\.com\/dims3\/.*?)\/resize\/[^/]+\//, "$1/resize/600/");
+}
+
+// Finds the story image in media:content, media:thumbnail, an image enclosure, or an <img> in the item HTML.
+export function extractImage(item) {
+  const candidates = [];
+  for (const [tag] of item.matchAll(/<media:content\b[^>]*>/gi)) {
+    const medium = getAttr(tag, "medium");
+    const type = getAttr(tag, "type");
+    if ((!medium && !type) || medium === "image" || /^image\//i.test(type)) candidates.push(getAttr(tag, "url"));
+  }
+  for (const [tag] of item.matchAll(/<media:thumbnail\b[^>]*>/gi)) candidates.push(getAttr(tag, "url"));
+  for (const [tag] of item.matchAll(/<enclosure\b[^>]*>/gi)) {
+    const type = getAttr(tag, "type");
+    const url = getAttr(tag, "url");
+    if (/^image\//i.test(type) || (!type && /\.(jpe?g|png|webp)(\?|$)/i.test(url))) candidates.push(url);
+  }
+  const html = item
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'");
+  for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) candidates.push(getAttr(tag, "src"));
+  const found = candidates.map((value) => String(value || "").trim()).find(isUsableImage);
+  return found ? sizeImage(found) : "";
+}
+
+function publishedAt(item) {
+  const raw = getTag(item, "pubDate") || getTag(item, "dc:date") || getTag(item, "published") || getTag(item, "updated");
+  const time = Date.parse(raw);
+  return Number.isNaN(time) ? "" : new Date(time).toISOString();
+}
+
+export function parseFeed(xml, feedSource = "") {
   return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)]
     .map(([, item]) => {
-      const source = getTag(item, "source");
+      const source = getTag(item, "source") || feedSource;
       let title = getTag(item, "title");
       if (source) {
         const escapedSource = source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -107,18 +193,21 @@ function parseFeed(xml) {
         source: source || "News",
         url,
         description: getTag(item, "description").slice(0, 500),
+        publishedAt: publishedAt(item),
+        image: extractImage(item),
       };
     })
     .filter(Boolean);
 }
 
-async function fetchFeed(url) {
+async function fetchFeed(feed, timeoutMs = FEED_TIMEOUT_MS) {
+  const { url, source = "" } = typeof feed === "string" ? { url: feed } : feed;
   const response = await fetch(url, {
-    headers: { Accept: "application/rss+xml, application/xml, text/xml" },
-    signal: AbortSignal.timeout(7000),
+    headers: { Accept: "application/rss+xml, application/xml, text/xml", "User-Agent": "Mozilla/5.0 (compatible; NewsphereBot/1.0)" },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`News feed returned ${response.status}`);
-  return parseFeed(await response.text());
+  return parseFeed(await response.text(), source);
 }
 
 export function normalize(value) {
@@ -128,18 +217,83 @@ export function normalize(value) {
     .trim();
 }
 
+const GENERIC_TERMS = new Set(
+  "says said say new news live latest update updates report reports reported video watch how what why who when where amid over under year years day days week weeks time first last top big make makes made get gets take takes one two three us wrap around know".split(" "),
+);
+
+function stem(word) {
+  if (word.length > 4 && word.endsWith("ies")) return word.slice(0, -3) + "y";
+  if (word.length > 4 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+}
+
+function keyTerms(title) {
+  return [...new Set(words(cleanText(title)).filter((word) => word.length > 2 && !STOPWORDS.has(word) && !GENERIC_TERMS.has(word)).map(stem))];
+}
+
+// Capitalised words after the first one: names, places and organisations in the headline.
+function properTerms(title) {
+  const tokens = cleanText(title).match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || [];
+  return new Set(
+    tokens
+      .filter((token, index) => index > 0 && /^\p{Lu}/u.test(token))
+      .map((token) => stem(token.toLowerCase().replace(/['’]s$/, "")))
+      .filter((token) => token.length > 2 && !STOPWORDS.has(token) && !GENERIC_TERMS.has(token)),
+  );
+}
+
+// A related article is attached only when its headline shares strong keyword overlap with the
+// story headline (at least 2 key terms and half of the story's key terms) and, when the story names
+// people, places or organisations, at least one of those names. Unrelated items are never used as padding.
+export function isRelatedCoverage(story, candidate) {
+  if (!story?.title || !candidate?.title) return false;
+  if (candidate.url && story.url && candidate.url === story.url) return false;
+  if (normalize(candidate.title) === normalize(story.title)) return false;
+  const storyTerms = keyTerms(story.title);
+  if (storyTerms.length < 2) return false;
+  const candidateTerms = new Set(keyTerms(candidate.title));
+  const shared = storyTerms.filter((term) => candidateTerms.has(term));
+  if (shared.length < 2 || shared.length / storyTerms.length < 0.5) return false;
+  // Title Case headlines capitalise every word, so names cannot be told apart: demand more overlap instead.
+  const tokens = cleanText(story.title).match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || [];
+  const capitalised = tokens.slice(1).filter((token) => token.length > 3 && /^\p{Lu}/u.test(token)).length;
+  const longTokens = tokens.slice(1).filter((token) => token.length > 3).length;
+  if (longTokens && capitalised / longTokens > 0.6) return shared.length >= 3 && shared.length / storyTerms.length >= 0.6;
+  const names = properTerms(story.title);
+  if (names.size && !shared.some((term) => names.has(term))) return false;
+  return true;
+}
+
+// Two feed items about the same event (e.g. the same story from two outlets).
+export function isSameStory(a, b) {
+  const termsA = keyTerms(a.title);
+  const termsB = new Set(keyTerms(b.title));
+  const shared = termsA.filter((term) => termsB.has(term)).length;
+  return shared >= 3 && shared / Math.min(termsA.length, termsB.size) >= 0.6;
+}
+
+// Programme, audio and video pages are not news stories.
+function isStoryItem(item) {
+  return !/bbc\.co\.uk\/(sounds|programmes|iplayer)|\/(av|videos?|audio|podcasts?)\//i.test(item.url || "");
+}
+
 async function findRelatedReporting(article) {
   const url = new URL("https://news.google.com/rss/search");
-  url.searchParams.set("q", `"${article.title}"`);
+  url.searchParams.set("q", keyTerms(article.title).join(" ") || article.title);
   url.searchParams.set("hl", "en-US");
   url.searchParams.set("gl", "US");
   url.searchParams.set("ceid", "US:en");
 
   try {
-    const matches = await fetchFeed(url.toString());
-    const normalizedTitle = normalize(article.title);
+    const matches = await fetchFeed({ url: url.toString(), source: "" }, RELATED_TIMEOUT_MS);
+    const seen = new Set();
     return matches
-      .filter((match) => normalize(match.title) !== normalizedTitle)
+      .filter((match) => {
+        const key = normalize(match.title);
+        if (seen.has(key) || !isRelatedCoverage(article, match)) return false;
+        seen.add(key);
+        return true;
+      })
       .slice(0, 3)
       .map(({ title, source, description, url }) => ({ title, source, description, url }));
   } catch (error) {
@@ -217,6 +371,38 @@ export function copiesSource(text, article) {
 
 function repeatsSourcePhrase(summary, article) {
   return copiesSource(summary, article);
+}
+
+// Capitalised words that may legitimately precede a supplied surname (roles, honorifics, sentence words).
+const NAME_PREFIX_OK = new Set(
+  ("president vice secretary senator sen rep representative congressman congresswoman governor gov mayor judge justice minister prime chancellor " +
+    "king queen prince princess pope dr mr mrs ms miss general gen chief director commissioner speaker leader coach ceo chair chairman chairwoman " +
+    "former attorney ambassador commerce defense defence state treasury labor labour health energy interior agriculture transportation education " +
+    "homeland deputy officer captain lieutenant sergeant professor prof rev saint st lord lady sir dame manager boss striker forward captain " +
+    "when while although though because since until meanwhile however still now today yesterday tomorrow why how what who where whether under " +
+    "without with against during despite both many some critics analysts officials supporters observers readers experts lawmakers fans " +
+    "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
+    "north south east west new old us uk eu un nato federal national republican democrat democratic conservative liberal").split(" "),
+);
+
+// Flags AI text that adds a first name (or other capitalised word) in front of a surname from the
+// sources when that word appears nowhere in the supplied material, e.g. "Gina Lutnick" when the
+// feed only said "Lutnick".
+export function inventsNames(text, article) {
+  const value = String(text || "");
+  if (!value) return false;
+  const sourceWords = new Set(
+    sourceTexts(article || {}).flatMap((source) => source.match(/[\p{L}\p{N}]+/gu) || []).map((word) => word.toLowerCase()),
+  );
+  const pairs = /(?<![\p{L}\p{N}])(\p{Lu}\p{Ll}+)(?=\s+(\p{Lu}\p{Ll}+)(?![\p{L}\p{N}]))/gu;
+  for (const match of value.matchAll(pairs)) {
+    const first = match[1].toLowerCase();
+    const last = match[2].toLowerCase();
+    if (last.length < 3 || !sourceWords.has(last)) continue;
+    if (sourceWords.has(first) || NAME_PREFIX_OK.has(first) || STOPWORDS.has(first)) continue;
+    return true;
+  }
+  return false;
 }
 
 // Parses "7.66s", "2m59.56s", "1h2m3s", "120ms", plain seconds, or an HTTP date. Returns ms or null.
@@ -392,7 +578,7 @@ async function requestStories(articles, apiKey, model, timeoutMs) {
         {
           role: "system",
           content:
-            'You are a careful news editor. Return ONLY valid JSON, with no markdown, in exactly this shape: {"stories":[{"title":"exact original title","summary":"2-4 sentences","whatHappened":"paragraphs separated by \\n\\n","whyItMatters":"paragraphs separated by \\n\\n"}]}. Include one object per supplied story and keep each title exactly unchanged. "summary" is 2-4 sentences for homepage cards. "whatHappened" and "whyItMatters" together form an original explainer of about 200-350 words: "whatHappened" reports the known facts in your own words; "whyItMatters" gives analysis with a clear editorial angle, explaining context, stakes, and what to watch next, framed as analysis rather than new facts. Stay strictly grounded in the supplied material: never invent facts, figures, quotes, names, or events, and do not speculate about specifics that are not supplied. If the supplied material is thin, add general background context and clearly analytical framing instead of invented details. Write in your own words; do not copy, quote, or closely paraphrase the supplied wording, and do not repeat the headline as a sentence.',
+            'You are a careful news editor. Return ONLY valid JSON, with no markdown, in exactly this shape: {"stories":[{"title":"exact original title","summary":"2-4 sentences","whatHappened":"paragraphs separated by \\n\\n","whyItMatters":"paragraphs separated by \\n\\n"}]}. Include one object per supplied story and keep each title exactly unchanged. "summary" is 2-4 sentences for homepage cards. "whatHappened" and "whyItMatters" together form an original explainer of about 200-350 words: "whatHappened" reports the known facts in your own words; "whyItMatters" gives analysis with a clear editorial angle, explaining context, stakes, and what to watch next, framed as analysis rather than new facts. Stay strictly grounded in the supplied material of that same story (its title, originalArticleText and relatedReporting): never invent facts, figures, quotes, names, dates, places, or events, never use your own background knowledge for specifics, never move details between stories, and do not speculate about specifics that are not supplied. Names and titles: use the names and job titles of people exactly as they appear in the supplied text; never add, guess, or complete a first name, middle name, title, party, age, or nationality that is not written there. If a person appears only by surname (for example "Lutnick"), refer to them only by that surname, plus a role only when the supplied text states it. If you are unsure whether a detail is supplied, leave it out. If the supplied material is thin, keep the explainer general and clearly analytical instead of adding specific details. Write in your own words; do not copy, quote, or closely paraphrase the supplied wording, and do not repeat the headline as a sentence.',
         },
         {
           role: "user",
@@ -431,6 +617,7 @@ function usableSummary(article, proposed) {
   const count = sentenceCount(summary);
   if (count < 2 || normalize(summary).includes(normalize(article.title))) return "";
   if (repeatsSourcePhrase(summary, article)) return "";
+  if (inventsNames(summary, article)) return "";
   return summary;
 }
 
@@ -471,6 +658,7 @@ export function usableBody(article, item) {
   }
   const combined = `${whatHappened} ${whyItMatters}`;
   if (repeatsSourcePhrase(combined, article)) return null;
+  if (inventsNames(combined, article)) return null;
   if (sentenceCount(whatHappened) < 2 || sentenceCount(whyItMatters) < 2) return null;
   return { whatHappened, whyItMatters, words: total };
 }
@@ -498,52 +686,78 @@ function sourcesFor(article) {
   return list;
 }
 
-async function generateStories(articles, apiKey, model) {
-  let stories = [];
-  const deadline = Date.now() + GROQ_TOTAL_BUDGET_MS;
+function textProblems(item, article) {
+  const body = [item.whatHappened, item.whyItMatters].filter(Boolean).join(" ");
+  return (
+    copiesSource(item.summary, article) ||
+    (body && copiesSource(body, article)) ||
+    inventsNames(item.summary, article) ||
+    (body && inventsNames(body, article))
+  );
+}
 
-  if (apiKey && model) {
-    for (let attempt = 0; attempt < GROQ_ATTEMPTS; attempt += 1) {
-      const remaining = deadline - Date.now();
-      if (remaining < 1000) break;
-      try {
-        stories = await requestStories(articles, apiKey, model, Math.min(GROQ_ATTEMPT_TIMEOUT_MS, remaining));
-        if (!stories.length) throw new Error("Groq returned no usable stories");
-        const copied = stories.filter((item, index) => {
-          const article =
-            articles.find((candidate) => normalize(candidate.title) === normalize(item.title)) ||
-            (stories.length === articles.length ? articles[index] : null);
-          if (!article) return false;
-          const body = [item.whatHappened, item.whyItMatters].filter(Boolean).join(" ");
-          return copiesSource(item.summary, article) || (body && copiesSource(body, article));
-        });
-        if (!copied.length || attempt === GROQ_ATTEMPTS - 1) break;
-        console.warn("Groq text copied source wording for " + copied.length + " story(ies); retrying once");
-      } catch (error) {
-        console.error(`Groq story attempt ${attempt + 1} failed:`, error);
-        if (attempt < GROQ_ATTEMPTS - 1) {
-          const suggested = error?.retryDelayMs;
-          const backoff =
-            typeof suggested === "number" ? suggested : 500 * 2 ** attempt + Math.random() * 250;
-          const delay = Math.min(GROQ_MAX_RETRY_DELAY_MS, Math.max(0, backoff));
-          if (deadline - Date.now() - delay < 1000) break;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
+// Matches returned items to the batch by exact title, or by position when one entry per story came back.
+function matchItems(batch, items) {
+  const byTitle = new Map(items.map((item) => [normalize(item.title), item]));
+  const byIndex = items.length === batch.length ? items : null;
+  return batch.map((article, index) => byTitle.get(normalize(article.title)) || (byIndex ? byIndex[index] : null));
+}
+
+async function requestBatch(batch, apiKey, model, deadline) {
+  let items = [];
+  for (let attempt = 0; attempt < GROQ_ATTEMPTS; attempt += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining < 1000) break;
+    try {
+      items = await requestStories(batch, apiKey, model, Math.min(GROQ_ATTEMPT_TIMEOUT_MS, remaining));
+      if (!items.length) throw new Error("Groq returned no usable stories");
+      const matched = matchItems(batch, items);
+      const flagged = matched.filter((item, index) => item && textProblems(item, batch[index])).length;
+      if (!flagged || attempt === GROQ_ATTEMPTS - 1) break;
+      console.warn("Groq text copied source wording or added unsupported names for " + flagged + " story(ies); retrying once");
+    } catch (error) {
+      console.error(`Groq story attempt ${attempt + 1} failed:`, error);
+      if (attempt < GROQ_ATTEMPTS - 1) {
+        const suggested = error?.retryDelayMs;
+        const backoff = typeof suggested === "number" ? suggested : 500 * 2 ** attempt + Math.random() * 250;
+        const delay = Math.min(GROQ_MAX_RETRY_DELAY_MS, Math.max(0, backoff));
+        if (deadline - Date.now() - delay < 1000) break;
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
+  }
+  return matchItems(batch, items);
+}
+
+async function generateStories(articles, apiKey, model) {
+  const deadline = Date.now() + GROQ_TOTAL_BUDGET_MS;
+  const itemFor = new Map();
+
+  if (apiKey && model) {
+    const batches = [];
+    for (let i = 0; i < articles.length; i += GROQ_BATCH_SIZE) batches.push(articles.slice(i, i + GROQ_BATCH_SIZE));
+    let next = 0;
+    const worker = async () => {
+      while (next < batches.length) {
+        const batch = batches[next];
+        next += 1;
+        const matched = await requestBatch(batch, apiKey, model, deadline);
+        batch.forEach((article, index) => {
+          if (matched[index]) itemFor.set(article, matched[index]);
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(GROQ_CONCURRENCY, batches.length) }, worker));
   } else {
     console.warn("GROQ_API_KEY or GROQ_MODEL is missing; returning briefs from feed text");
   }
 
-  const byTitle = new Map(stories.map((item) => [normalize(item.title), item]));
-  // If the model altered a title, fall back to position when it returned one entry per story.
-  const byIndex = stories.length === articles.length ? stories : null;
   const usedSummaries = new Set();
   let groqSummariesUsed = 0;
   let bodiesUsed = 0;
 
   const result = articles.map((article) => {
-    const item = byTitle.get(normalize(article.title)) || (byIndex ? byIndex[articles.indexOf(article)] : null);
+    const item = itemFor.get(article) || null;
     let summary = usableSummary(article, item?.summary || "");
     let aiSummary = Boolean(summary);
     if (summary && usedSummaries.has(normalize(summary))) {
@@ -562,7 +776,9 @@ async function generateStories(articles, apiKey, model) {
       title: cleanText(article.title),
       source: cleanText(article.source),
       url: article.url,
-      image: "",
+      image: article.image || "",
+      category: article.category || "News",
+      publishedAt: article.publishedAt || "",
       rewritten: summary,
       slug: slugify(article.title, article.url),
       kind: body ? "article" : "brief",
@@ -574,25 +790,74 @@ async function generateStories(articles, apiKey, model) {
   return { stories: result, groqSummariesUsed, bodiesUsed };
 }
 
+// Picks up to perCategory fresh, distinct stories per category (no outlet supplies more than 3 of 4
+// when another has items), then interleaves categories so the homepage mixes topics.
+export function selectStories(groups, perCategory = PER_CATEGORY) {
+  const seenTitles = new Set();
+  const seenUrls = new Set();
+  const sourceCap = Math.max(1, Math.ceil(perCategory * 0.75));
+  const picked = [];
+  const picks = groups.map(({ category, items }) => {
+    const sorted = [...(items || [])].sort((a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0));
+    const chosen = [];
+    const perSource = new Map();
+    const newest = Date.parse(sorted[0]?.publishedAt) || Date.now();
+    const take = (item) => {
+      const key = normalize(item.title);
+      if (!key || seenTitles.has(key) || seenUrls.has(item.url) || !isStoryItem(item)) return;
+      if (picked.some((other) => isSameStory(item, other))) return;
+      seenTitles.add(key);
+      seenUrls.add(item.url);
+      perSource.set(item.source, (perSource.get(item.source) || 0) + 1);
+      chosen.push({ ...item, category });
+      picked.push(item);
+    };
+    // Prefer recent items with a real photo, then fill by recency.
+    for (const item of sorted) {
+      if (chosen.length >= perCategory) break;
+      if (!item.image || newest - (Date.parse(item.publishedAt) || 0) > 48 * 3600 * 1000) continue;
+      if ((perSource.get(item.source) || 0) >= sourceCap) continue;
+      take(item);
+    }
+    for (const item of sorted) {
+      if (chosen.length >= perCategory) break;
+      if ((perSource.get(item.source) || 0) >= sourceCap) continue;
+      take(item);
+    }
+    for (const item of sorted) {
+      if (chosen.length >= perCategory) break;
+      take(item);
+    }
+    return chosen;
+  });
+  const out = [];
+  for (let i = 0; i < perCategory; i += 1) for (const list of picks) if (list[i]) out.push(list[i]);
+  return out;
+}
+
 async function buildFresh() {
-  const feedResults = await Promise.allSettled(FEEDS.map(fetchFeed));
-  const stories = feedResults.flatMap((result) =>
-    result.status === "fulfilled" ? result.value : [],
+  const groups = await Promise.all(
+    CATEGORY_FEEDS.map(async ({ category, feeds }) => {
+      const results = await Promise.allSettled(feeds.map((feed) => fetchFeed(feed)));
+      for (const result of results) if (result.status === "rejected") console.warn(category + " feed failed:", result.reason?.message || result.reason);
+      return { category, items: results.flatMap((result) => (result.status === "fulfilled" ? result.value : [])) };
+    }),
   );
-  const uniqueStories = [
-    ...new Map(stories.map((story) => [normalize(story.title), story])).values(),
-  ].slice(0, NEWS_LIMIT);
+  const uniqueStories = selectStories(groups);
 
-  if (!uniqueStories.length) {
-    const failure = feedResults.find((result) => result.status === "rejected");
-    throw failure?.reason || new Error("No stories were returned by the news feeds");
-  }
+  if (!uniqueStories.length) throw new Error("No stories were returned by the news feeds");
 
-  const articles = await Promise.all(
-    uniqueStories.map(async (article) => ({
-      ...article,
-      related: await findRelatedReporting(article),
-    })),
+  // A few related-coverage searches at a time keeps Google News from rate-limiting the burst.
+  const articles = new Array(uniqueStories.length);
+  let nextRelated = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(RELATED_CONCURRENCY, uniqueStories.length) }, async () => {
+      while (nextRelated < uniqueStories.length) {
+        const index = nextRelated;
+        nextRelated += 1;
+        articles[index] = { ...uniqueStories[index], related: await findRelatedReporting(uniqueStories[index]) };
+      }
+    }),
   );
   return generateStories(articles, process.env.GROQ_API_KEY, process.env.GROQ_MODEL);
 }

@@ -105,7 +105,10 @@ export function storyBodyHtml(story) {
   parts.push('<p style="margin:0 0 8px"><a href="/" style="color:#1c1c1c">Home</a></p>');
   if (brief) parts.push('<p style="display:inline-block;background:#ffbf3f;color:#1c1c1c;font-weight:700;padding:2px 8px;margin:0 0 10px">Brief</p>');
   parts.push('<h1 style="font-size:30px;line-height:1.25;margin:0 0 10px">' + escapeHtml(story.title) + "</h1>");
-  if (story.source) parts.push('<p style="color:#555;margin:0 0 18px">Source: ' + escapeHtml(story.source) + "</p>");
+  const published = story.publishedAt && !Number.isNaN(Date.parse(story.publishedAt))
+    ? ' · <time datetime="' + escapeHtml(story.publishedAt) + '">' + escapeHtml(new Date(story.publishedAt).toUTCString().replace(/:\d\d GMT$/, " GMT")) + "</time>"
+    : "";
+  if (story.source || published) parts.push('<p style="color:#555;margin:0 0 18px">' + (story.source ? "Source: " + escapeHtml(story.source) : "") + published + "</p>");
   if (brief) {
     parts.push('<p style="margin:0 0 16px;line-height:1.7">' + escapeHtml(story.rewritten) + "</p>");
   } else {
