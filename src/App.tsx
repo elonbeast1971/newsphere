@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { SITE_NAME, POLICY_PAGES } from './siteConfig.js'
 import { POLICIES } from './policyContent.js'
+import {
+  SpinnerWave,
+  SwiperLazyPreloader,
+  TemplatesPareSpinner,
+  StarterSitesLoading,
+  StripedProgressBar,
+} from './components/loaders'
 
 const page = 'mx-auto w-[calc(100%-32px)] max-w-[1270px] @min-[800px]:w-[calc(100%-50px)]'
 // Content below the header keeps clear of the floating language button (about 97px wide from the left edge).
@@ -120,12 +127,78 @@ function Icon({ name, className = '' }: { name: keyof typeof glyphs; className?:
   return <span aria-hidden="true" className={`inline-block font-normal ${face} ${className}`}>{glyphs[name]}</span>
 }
 
-function Picture({ file, fallback = '', alt = '', className = '' }: { file: string; fallback?: string; alt?: string; className?: string; external?: boolean }) {
+function Picture({
+  file,
+  fallback = '',
+  alt = '',
+  className = '',
+  showSpinner = true,
+  compactSpinner = false,
+}: {
+  file: string
+  fallback?: string
+  alt?: string
+  className?: string
+  external?: boolean
+  showSpinner?: boolean
+  compactSpinner?: boolean
+}) {
   // 0: story photo, 1: category artwork, 2: plain block (both failed)
   const [stage, setStage] = useState(0)
+  const [loaded, setLoaded] = useState(false)
+  const imgRef = useRef<HTMLImageElement | null>(null)
   const src = stage === 0 && file ? file : stage < 2 && fallback ? fallback : ''
+
+  useEffect(() => {
+    setLoaded(Boolean(imgRef.current?.complete && imgRef.current.naturalWidth > 0))
+  }, [src])
+
   if (!src) return <span role={alt ? 'img' : undefined} aria-label={alt || undefined} className={`block bg-[#3d3d3d] ${className}`} />
-  return <img key={src} className={`block object-cover ${className}`} src={src} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setStage(current => current === 0 && file && fallback ? 1 : 2)} />
+  if (!showSpinner) {
+    return (
+      <img
+        ref={imgRef}
+        key={src}
+        className={`block object-cover ${className}`}
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setStage(current => current === 0 && file && fallback ? 1 : 2)}
+      />
+    )
+  }
+  return (
+    <span className={`relative block overflow-hidden bg-[#3d3d3d] ${className}`}>
+      {!loaded && <SwiperLazyPreloader color="white" compact={compactSpinner} label={alt ? `Loading image: ${alt}` : 'Loading image'} />}
+      <img
+        ref={imgRef}
+        key={src}
+        className="block h-full w-full object-cover"
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setLoaded(false)
+          setStage(current => current === 0 && file && fallback ? 1 : 2)
+        }}
+      />
+    </span>
+  )
+}
+
+function FeedLoadingState() {
+  return (
+    <div className="mx-auto flex max-w-[320px] flex-col items-center justify-center gap-4 px-4 py-12 text-center">
+      <TemplatesPareSpinner label="Loading latest stories" />
+      <StarterSitesLoading text="Loading latest stories…" className="font-heading text-[15px] font-medium text-[#333]" />
+      <StripedProgressBar value={65} active label="Loading latest stories" className="mb-0" />
+    </div>
+  )
 }
 
 function SectionTitle({ children, center, tools }: { children: ReactNode; center?: boolean; tools?: ReactNode }) {
@@ -158,7 +231,7 @@ function Headline({ post, open, className = '' }: Pick<PostProps, 'post' | 'open
 function Thumbnail({ post, open, filter, dark, compact, rank, height = 'h-[100px]' }: PostProps & { dark?: boolean; compact?: boolean; rank?: number; height?: string }) {
   return <article className={`flex min-w-0 ${rank ? 'items-center gap-[15px] bg-[#222] px-[10px]' : dark ? 'bg-[#272727]' : 'bg-white'}`}>
     {rank ? <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open story ${rank}: ${post.title}`} className="grid h-[34px] w-[29px] shrink-0 place-items-center bg-gold text-[16px] font-bold text-ink">{rank}</a>
-      : <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`block w-1/4 shrink-0 self-stretch ${height}`}><Picture key={post.image} file={post.image} fallback={categoryArt(post)} external className="h-full w-full" /></a>}
+      : <a href={storyPath(post)} onClick={event => { event.preventDefault(); open(post) }} aria-label={`Open: ${post.title}`} className={`block w-1/4 shrink-0 self-stretch ${height}`}><Picture key={post.image} file={post.image} fallback={categoryArt(post)} external compactSpinner className="h-full w-full" /></a>}
     <div className={`flex min-w-0 flex-1 flex-col justify-center py-[9px] ${rank ? 'min-h-[100px] pr-[8px]' : 'px-[15px]'}`}>
       <Categories post={post} filter={filter} dark={dark} compact={compact} />
       <Headline post={post} open={open} className="text-[14px]" />
@@ -257,7 +330,7 @@ function BreakingTicker({ posts, open }: { posts: Post[]; open: OpenPost }) {
             {[...tickerPosts, ...tickerPosts].map((index, i) => posts[index] && (
               <a key={i} href={storyPath(posts[index])} className="flex min-h-[45px] shrink-0 items-center gap-[5px] text-[14px] font-bold hover:underline" onClick={event => { event.preventDefault(); open(posts[index]) }}>
                 <span className="relative grid size-[30px] shrink-0 place-items-center overflow-hidden rounded-full text-white">
-                  <Picture file={posts[index].image} fallback={categoryArt(posts[index])} external className="absolute inset-0 size-full brightness-[.66]" />
+                  <Picture file={posts[index].image} fallback={categoryArt(posts[index])} external showSpinner={false} className="absolute inset-0 size-full brightness-[.66]" />
                   <span className="relative text-[16px]">{(index % 5) + 1}</span>
                 </span>
                 {posts[index].title}
@@ -386,7 +459,7 @@ function ArticlePage({ slug, posts, status, open, filter, now }: { slug: string;
   usePageMeta(post ? `${post.title} | ${SITE_NAME}` : `Story | ${SITE_NAME}`, post?.description || 'News story on Newsphere', '/article/' + encodeURIComponent(slug))
   if (!post) {
     return <PageLayout posts={posts} open={open} filter={filter}>
-      {status === 'loading' ? <p className="min-h-[100vh] py-16 text-center">Loading latest stories…</p> : <div className="py-12 text-center">
+      {status === 'loading' ? <div className="min-h-[100vh] py-16"><FeedLoadingState /></div> : <div className="py-12 text-center">
         <PageHeading>Story not found</PageHeading>
         <p className="mb-5">This story may have moved out of the latest headlines.</p>
         <SiteLink href="/" className="inline-flex min-h-[44px] items-center bg-gold px-4 font-bold text-ink">Back to homepage</SiteLink>
@@ -536,6 +609,7 @@ export default function App() {
   const goHome = () => { if (path !== '/') { navigate('/'); setPath('/') } setResult(null); setCategoriesOpen(false); window.scrollTo(0, 0) }
 
   return <div className="min-h-screen bg-paper">
+    <SpinnerWave />
     <div id="top" className="@container mx-auto min-h-screen">
       <header className="bg-ink text-white">
         <div className={`${page} flex min-h-[43px] items-center justify-between gap-2`}>
@@ -597,7 +671,7 @@ export default function App() {
         <BreakingTicker posts={posts} open={open} />
         <main className={`${page} ${clearLanguageButton} min-h-[100vh] py-20 text-center`}>
           {newsStatus === 'loading' ? (
-            <p>Loading latest stories…</p>
+            <FeedLoadingState />
           ) : (
             <div role="status">
               <p>No stories right now, please try again shortly.</p>
