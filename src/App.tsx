@@ -10,8 +10,9 @@ import {
 } from './components/loaders'
 
 const page = 'mx-auto w-[calc(100%-32px)] max-w-[1270px] @min-[800px]:w-[calc(100%-50px)]'
-// Content below the header keeps clear of the floating language button (about 97px wide from the left edge).
-const clearLanguageButton = 'pl-[88px] @min-[800px]:pl-[84px] @min-[1520px]:pl-0'
+// On desktop widths where the floating language button would sit over the content column, keep the column clear of it.
+// Phones and tablets use the full width; the compact button floats above the content there instead.
+const clearLanguageButton = '@min-[1000px]:pl-[84px] @min-[1520px]:pl-0'
 
 type Post = {
   title: string
@@ -250,7 +251,7 @@ function FeatureCard({ post, open, filter, now, variant = 'grid' }: PostProps & 
   const row = variant === 'row'
   const carousel = variant === 'carousel'
   return <article className={`min-w-0 ${hero ? 'bg-[#222] text-white' : 'bg-white'} ${row ? 'grid @min-[650px]:grid-cols-[49.15%_1fr]' : ''}`}>
-    <Photo post={post} open={open} className={hero ? 'aspect-[1.255] @max-[520px]:aspect-video' : row ? 'h-[260px] @min-[650px]:h-[300px]' : carousel ? 'h-[180px]' : 'h-[280px] @max-[600px]:h-[220px]'} />
+    <Photo post={post} open={open} className={hero ? 'aspect-video @min-[1000px]:aspect-[1.255]' : row ? 'h-[260px] @min-[650px]:h-[300px]' : carousel ? 'h-[180px]' : 'h-[280px] @max-[600px]:h-[220px]'} />
     <div className={`flex min-w-0 flex-col justify-center ${row ? 'p-[20px] @min-[650px]:py-[25px] @min-[650px]:pr-[15px] @min-[650px]:pl-[30px]' : 'px-[15px] pt-[18px] pb-[17px]'}`}>
       <Categories post={post} filter={filter} dark={hero} compact={hero} />
       <Headline post={post} open={open} className={`${carousel ? 'text-[16px]' : 'text-[22px]'} ${carousel || hero ? '' : 'mt-[2px]'}`} />
@@ -707,14 +708,14 @@ export default function App() {
         </nav>
       </footer>
     </div>
-    <div className="fixed bottom-[26px] left-[24px] z-40 text-[#333]">
+    <div className="fixed bottom-[max(16px,env(safe-area-inset-bottom))] left-[max(16px,env(safe-area-inset-left))] z-40 text-[#333] sm:bottom-[26px] sm:left-[24px]">
       {languageMenu && <div className="mb-1 grid min-w-[150px] bg-white shadow-lg">
         {languages.map(([code, name]) => <button key={code} onClick={() => { setLanguage(code); setLanguageMenu(false) }} aria-pressed={language === code} className={`min-h-[44px] px-3 text-left text-[14px] hover:bg-paper ${language === code ? 'font-bold' : ''}`}>{name}</button>)}
       </div>}
-      <button aria-label="Choose interface language" aria-expanded={languageMenu} onClick={() => setLanguageMenu(!languageMenu)} className="flex min-h-[46px] items-center gap-[10px] rounded-[2px] bg-white px-[15px] text-[20px] font-bold shadow-[0_4px_14px_#0004]">
+      <button aria-label="Choose interface language" aria-expanded={languageMenu} onClick={() => setLanguageMenu(!languageMenu)} className="flex min-h-[44px] items-center gap-2 rounded-[2px] bg-white px-3 text-[16px] font-bold shadow-[0_4px_14px_#0004] sm:min-h-[46px] sm:gap-[10px] sm:px-[15px] sm:text-[20px]">
         {language} <Icon name={languageMenu ? 'down' : 'up'} className="-ml-[3px] text-[11px] text-[#666]" />
       </button>
     </div>
-    {scrolled && <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Back to top" className="fixed right-[20px] bottom-[40px] z-30 grid size-[49px] place-items-center bg-gold text-[22px] text-ink"><Icon name="up" /></button>}
+    {scrolled && <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Back to top" className="fixed right-[max(16px,env(safe-area-inset-right))] bottom-[max(16px,env(safe-area-inset-bottom))] z-30 grid size-[44px] place-items-center bg-gold text-[20px] text-ink sm:right-[20px] sm:bottom-[40px] sm:size-[49px] sm:text-[22px]"><Icon name="up" /></button>}
   </div>
 }
