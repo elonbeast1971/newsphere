@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
 import path from 'node:path'
-import rewriteNewsHandler from './api/rewrite-news.js'
+import storiesHandler from './api/stories.js'
 
 import siteConfiguration from './.figma/make/site.json'
 
@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
 react(),
       tailwindcss(),
-rewriteNewsApi(),
+storiesApi(),
       figmaSiteConfiguration(siteConfiguration),
       figmaPublicDirSync(),
       figmaErrorOverlayReplay(),
@@ -54,7 +54,7 @@ rewriteNewsApi(),
   }
 })
 
-function rewriteNewsApi(): Plugin {
+function storiesApi(): Plugin {
   type ApiResponse = {
     setHeader(name: string, value: string): void
     status(code: number): ApiResponse
@@ -62,10 +62,10 @@ function rewriteNewsApi(): Plugin {
   }
 
   return {
-    name: 'rewrite-news-api',
+    name: 'stories-api',
     apply: 'serve',
     configureServer(server) {
-      server.middlewares.use('/api/rewrite-news', async (req, res, next) => {
+      server.middlewares.use('/api/stories', async (req, res, next) => {
         const apiResponse: ApiResponse = {
           setHeader: (name, value) => res.setHeader(name, value),
           status(code) {
@@ -79,7 +79,7 @@ function rewriteNewsApi(): Plugin {
         }
 
         try {
-          await rewriteNewsHandler(req, apiResponse)
+          await storiesHandler(req, apiResponse)
         } catch (error) {
           next(error instanceof Error ? error : new Error(String(error)))
         }
