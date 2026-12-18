@@ -556,8 +556,9 @@ export default function App() {
         } else {
           setNewsStatus('error')
         }
-      } catch (err) {
-        console.error('Failed to load rewritten news:', err)
+  } catch (err) {
+  if (cancelled) return
+  console.error('Failed to load rewritten news:', err)
         if (!cancelled && !initialPosts.length) setNewsStatus('error')
       } finally {
         window.clearTimeout(timer)
