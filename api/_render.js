@@ -70,7 +70,7 @@ export function renderDocument(shell, { title, description, canonical, type = "w
     '<meta property="og:url" content="' + escapeHtml(canonical) + '" />',
     image ? '<meta property="og:image" content="' + escapeHtml(image) + '" />' : "",
     '<meta name="twitter:card" content="' + (image ? "summary_large_image" : "summary") + '" />',
-    jsonLd ? '<script type="application/ld+json">' + JSON.stringify(jsonLd).replace(/</g, "\u003c") + "</script>" : "",
+    jsonLd ? '<script type="application/ld+json">' + JSON.stringify(jsonLd).replace(/</g, "\\u003c") + "</script>" : "",
   ].filter(Boolean).join("\n    ");
   html = html.replace("</head>", "    " + head + "\n  </head>");
   html = html.replace('<div id="root"></div>', '<div id="root">' + bodyHtml + "</div>");
