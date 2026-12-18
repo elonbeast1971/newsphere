@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { SITE_NAME, POLICY_PAGES } from './siteConfig.js'
 import { POLICIES } from './policyContent.js'
+import { createRewrittenNewsRequest, NewsRequestCancelledError } from './news-request.js'
 import {
   SpinnerWave,
   SwiperLazyPreloader,
@@ -530,18 +531,17 @@ export default function App() {
   const strings = interfaceText[language]
 
   useEffect(() => {
-    const controller = new AbortController()
-    const timer = window.setTimeout(() => controller.abort(), 25000)
     let cancelled = false
+    let cancelRequest: (() => void) | undefined
     async function loadNews() {
       // Article pages already carry the server-rendered stories; keep them so the page does not swap
       // to a different version (e.g. full write-up vs brief) and shift after hydration.
       if (initialPosts.length) return
       setNewsStatus('loading')
+      const request = createRewrittenNewsRequest()
+      cancelRequest = request.cancel
       try {
-        const res = await fetch('/api/rewrite-news', { signal: controller.signal })
-        if (!res.ok) throw new Error('Rewrite endpoint failed')
-        const data = await res.json()
+        const data = await request.promise
         if (cancelled) return
         if (!Array.isArray(data) || !data.length) {
           if (!initialPosts.length) setNewsStatus('error')
@@ -556,19 +556,16 @@ export default function App() {
         } else {
           setNewsStatus('error')
         }
-  } catch (err) {
-  if (cancelled) return
-  console.error('Failed to load rewritten news:', err)
+      } catch (err) {
+        if (err instanceof NewsRequestCancelledError) return
+        console.error('Failed to load rewritten news:', err)
         if (!cancelled && !initialPosts.length) setNewsStatus('error')
-      } finally {
-        window.clearTimeout(timer)
       }
     }
     loadNews()
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
-      controller.abort()
+      cancelRequest?.()
     }
   }, [reloadKey, initialPosts])
 
