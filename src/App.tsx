@@ -461,8 +461,8 @@ function ArticlePage({ slug, posts, status, open, filter, now }: { slug: string;
   if (!post) {
     return <PageLayout posts={posts} open={open} filter={filter}>
       {status === 'loading' ? <div className="min-h-[100vh] py-16"><FeedLoadingState /></div> : <div className="py-12 text-center">
-        <PageHeading>{status === 'error' ? 'Stories temporarily unavailable' : 'Story not found'}</PageHeading>
-        <p className="mb-5">{status === 'error' ? 'Please try again later.' : 'This story may have moved out of the latest headlines.'}</p>
+        <PageHeading>Story not found</PageHeading>
+        <p className="mb-5">This story may have moved out of the latest headlines.</p>
         <SiteLink href="/" className="inline-flex min-h-[44px] items-center bg-gold px-4 font-bold text-ink">Back to homepage</SiteLink>
       </div>}
     </PageLayout>
@@ -539,12 +539,8 @@ export default function App() {
       if (initialPosts.length) return
       setNewsStatus('loading')
       try {
-        const res = await fetch('/api/stories', { signal: controller.signal })
-        if (res.status === 503) {
-          if (!cancelled) setNewsStatus('error')
-          return
-        }
-        if (!res.ok) throw new Error('Stories endpoint failed')
+        const res = await fetch('/api/rewrite-news', { signal: controller.signal })
+        if (!res.ok) throw new Error('Rewrite endpoint failed')
         const data = await res.json()
         if (cancelled) return
         if (!Array.isArray(data) || !data.length) {
@@ -561,9 +557,8 @@ export default function App() {
           setNewsStatus('error')
         }
       } catch (err) {
-        if (cancelled) return
-        console.error('Failed to load stories:', err)
-        if (!initialPosts.length) setNewsStatus('error')
+        console.error('Failed to load rewritten news:', err)
+        if (!cancelled && !initialPosts.length) setNewsStatus('error')
       } finally {
         window.clearTimeout(timer)
       }
@@ -680,7 +675,7 @@ export default function App() {
             <FeedLoadingState />
           ) : (
             <div role="status">
-              <p>Stories are temporarily unavailable. Please try again later.</p>
+              <p>No stories right now, please try again shortly.</p>
               <button onClick={() => setReloadKey(key => key + 1)} className="mt-5 inline-flex min-h-[44px] items-center bg-gold px-4 font-bold text-ink">Try again</button>
             </div>
           )}
